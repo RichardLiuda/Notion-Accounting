@@ -104,7 +104,7 @@ class MainActivity: ComponentActivity() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AndroidNavigation(vm: MobileModel) {
+internal fun AndroidNavigation(vm: MobileModel) {
     val colors=palette
     val page=vm.stack.lastOrNull() ?: Destination(Pages.roots[vm.tab],Pages.titles[vm.tab])
     val previous=if (vm.stack.size>=2) vm.stack[vm.stack.lastIndex-1] else Destination(Pages.roots[vm.tab],Pages.titles[vm.tab])
@@ -113,6 +113,15 @@ private fun AndroidNavigation(vm: MobileModel) {
     val reduced=LocalReduced.current
     val density=LocalDensity.current
     val active=vm.modal
+    // Keep the last editor mounted until the system sheet finishes moving out.
+    var mounted by remember { mutableStateOf(active) }
+    val sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)
+    LaunchedEffect(active) {
+        if (active!=null) mounted=active else if (mounted!=null) {
+            if (sheetState.isVisible) sheetState.hide()
+            mounted=null
+        }
+    }
     val capture=rememberGraphicsLayer()
     var position by remember { mutableStateOf(Offset.Zero) }
     var gesture by remember { mutableStateOf(false) }
@@ -206,12 +215,11 @@ private fun AndroidNavigation(vm: MobileModel) {
             }
         }
     }
-    if (active!=null) {
-        val state=rememberModalBottomSheetState(skipPartiallyExpanded=true)
+    mounted?.let { sheet ->
         ModalBottomSheet(onDismissRequest={ if (!vm.session.saving) vm.modal=null },
-            sheetState=state,containerColor=colors.canvas,shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp),
+            sheetState=sheetState,containerColor=colors.canvas,shape=RoundedCornerShape(topStart=28.dp,topEnd=28.dp),
             dragHandle=null,contentWindowInsets={ WindowInsets.navigationBars }) {
-            Box(Modifier.fillMaxHeight(.94f).fillMaxWidth()) { LedgerContent(active.route) }
+            Box(Modifier.fillMaxHeight(.94f).fillMaxWidth()) { LedgerContent(sheet.route,messages=active!=null) }
         }
     }
 }

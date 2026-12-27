@@ -121,6 +121,7 @@
         }; name = Release; };
         E00000000000000000000032 = { isa = XCBuildConfiguration; buildSettings = {
             CODE_SIGN_STYLE = Automatic;
+            ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
             CURRENT_PROJECT_VERSION = 2;
             "FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]" = ("$(inherited)", "$(SRCROOT)/../shared/build/bin/iosSimulatorArm64/debugFramework");
             "FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = ("$(inherited)", "$(SRCROOT)/../shared/build/bin/iosArm64/debugFramework");
@@ -136,6 +137,7 @@
         }; name = Debug; };
         E00000000000000000000033 = { isa = XCBuildConfiguration; buildSettings = {
             CODE_SIGN_STYLE = Automatic;
+            ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
             CURRENT_PROJECT_VERSION = 2;
             "FRAMEWORK_SEARCH_PATHS[sdk=iphonesimulator*]" = ("$(inherited)", "$(SRCROOT)/../shared/build/bin/iosSimulatorArm64/releaseFramework");
             "FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = ("$(inherited)", "$(SRCROOT)/../shared/build/bin/iosArm64/releaseFramework");

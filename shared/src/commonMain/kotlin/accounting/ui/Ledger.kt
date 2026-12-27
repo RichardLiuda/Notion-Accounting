@@ -33,9 +33,8 @@ fun WindowHeader(label: String, previous: () -> Unit, next: () -> Unit,
 }
 
 @Composable
-fun EntryLine(e: Entry,last: Boolean) {
+private fun EntryLine(e: Entry,last: Boolean,book: Book) {
     val session = app
-    val book = session.current
     val a = book.account(e.account)
     val target = e.destination?.let { book.account(it) }
     val color = when {
@@ -86,7 +85,7 @@ fun EntryLine(e: Entry,last: Boolean) {
     }
 }
 
-fun LazyListScope.transactions(rows: List<Entry>,session: LedgerSession) {
+fun LazyListScope.transactions(rows: List<Entry>,session: LedgerSession,book: Book) {
     rows.groupBy { it.date }.forEach { (date, group) ->
         item(key = "day-$date") {
             val name = when (date) {
@@ -106,7 +105,7 @@ fun LazyListScope.transactions(rows: List<Entry>,session: LedgerSession) {
         itemsIndexed(group,key={ _,entry -> "row-${entry.id}" }) { index,e ->
             val top=if (index==0) 20.dp else 0.dp
             val bottom=if (index==group.lastIndex) 20.dp else 0.dp
-            Box(Modifier.clip(RoundedCornerShape(top,top,bottom,bottom))) { EntryLine(e,index==group.lastIndex) }
+            Box(Modifier.clip(RoundedCornerShape(top,top,bottom,bottom))) { EntryLine(e,index==group.lastIndex,book) }
         }
     }
 }
@@ -123,7 +122,7 @@ fun LedgerPage() {
     val due = remember(b,s.day) { b.occurrences(s.day).filter { !it.completed && it.due <= s.day } }
     val pending = b.entries.filter { it.pending && it.date<=s.day }
     val count = due.size + pending.size
-    val conflicts = b.conflicts.size + b.documents.values.count { it.uncertainCreate }
+    val conflicts = b.conflictCount + b.documents.values.count { it.uncertainCreate }
     val new = b.entries.isEmpty() && b.plans.isEmpty() && !s.demo
     val current = month == s.day.monthStart()
     val totals = remember(rows,b) { b.totals(rows) }
@@ -204,7 +203,7 @@ fun LedgerPage() {
                 if (current) s.host.open("add","记一笔",true) else s.month=s.day.monthStart()
             }
         }
-        transactions(rows,s)
+        transactions(rows,s,b)
         if (s.connection != null && !s.demo) item("status") {
             Gap()
             Hint(when { s.busy -> s.progress; b.unsent > 0 -> "本机已保存 · ${b.unsent} 条等待同步"; else -> "已同步到 Notion" })

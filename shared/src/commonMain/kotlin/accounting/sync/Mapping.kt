@@ -157,7 +157,7 @@ internal fun readPage(page: JsonObject, fields: Fields): Remote {
     fun number(key: String, code: String, optional: Boolean = false): Long {
         val raw = props.child(key).str("number")
         if (optional && raw == null) return 0L
-        return requireNotNull(raw?.let { Money.parse(it, code) }) { "$key 缺失或精度不符，已停止同步" }
+        return requireNotNull(raw?.let(::wireDecimal)?.let { Money.parse(it, code) }) { "$key 缺失或精度不符，已停止同步" }
     }
     val updated = if (item is Entry) {
         val day = LocalDate.parse(props.child("日期").child("date").required("start").take(10))
@@ -177,7 +177,7 @@ internal fun legacyPage(page: JsonObject, source: String, fields: Fields): Legac
     val p = fields.normalize(page.child("properties"))
     val real = p.child("Real date")
     val start = (real.child("formula").child("date").str("start") ?: real.child("date").str("start"))?.take(10)
-    return Legacy(page.required("id"), p.child("Reminder").rich("title"), p.child("Amount").str("number").orEmpty(),
+    return Legacy(page.required("id"), p.child("Reminder").rich("title"), p.child("Amount").str("number")?.let(::wireDecimal).orEmpty(),
         p.child("Tags").child("select").str("name").orEmpty(), start?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
         p.child("Description").rich(), source, page.str("last_edited_time").orEmpty())
 }

@@ -23,7 +23,7 @@ import kotlinx.datetime.*
 @Stable
 class Form(val route: String, val initial: Map<String,String>,private val session: LedgerSession) {
     private val values = mutableStateMapOf<String,String>().apply { putAll(session.drafts[route] ?: initial) }
-    val dirty get() = values != initial
+    val dirty get() = initial.size != values.size || initial.any { (key, value) -> values[key] != value }
     operator fun get(key: String) = values[key].orEmpty()
     operator fun set(key: String,value: String) {
         values[key] = value
@@ -71,6 +71,12 @@ fun Editor(title: String, fields: Form? = null, action: String = "保存", enabl
         Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.TopCenter) {
             Column(Modifier.widthIn(max=680.dp).fillMaxSize().verticalScroll(rememberScrollState())
                 .padding(horizontal=16.dp).padding(top=6.dp,bottom=42.dp),content=body)
+        }
+        if (!LocalAndroid.current && WindowInsets.ime.getBottom(LocalDensity.current)>0) {
+            Row(Modifier.fillMaxWidth().background(palette.paper).padding(horizontal=12.dp),
+                horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically) {
+                TextAction("收起键盘") { focus.clearFocus() }
+            }
         }
     }
     if (prompt && fields != null) {

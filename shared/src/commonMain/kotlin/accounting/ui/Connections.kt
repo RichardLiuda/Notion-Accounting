@@ -1,7 +1,6 @@
 package accounting.ui
 
 import accounting.model.*
-import accounting.storage.Preference
 import accounting.sync.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.encodeToString
@@ -74,7 +73,7 @@ fun LedgerSession.sync(full: Boolean = false) {
             val data = client(token).inspectLegacy(link.source,link.fields)
             apply { b -> b.edit(*data.rows.toTypedArray()) }
         }
-        if (full) notifyUser(if (current.conflicts.isEmpty() && current.unsent == 0) "已同步" else "已核对远端，仍有待处理的记录")
+        if (full) notifyUser(if (current.conflictCount==0 && current.unsent == 0) "已同步" else "已核对远端，仍有待处理的记录")
     }
 }
 

@@ -61,10 +61,17 @@ fun SyncPage() {
                 }
             }
             Hint("旧版未存收支方向。只有核对后的旧账会计入余额与统计，并随新模板同步。旧库和原总结保持原样。")
-            if (b.conflicts.isNotEmpty() || doubtful.isNotEmpty()) Section("需要核对")
+            if (b.conflictCount>0 || doubtful.isNotEmpty()) Section("需要核对")
         }
         items(b.conflicts,key={it.id}) { doc ->
             Panel { Line(doc.current.item.label(),"选择版本",describe(doc.current,b,s.mask)) { s.host.open("resolve/${doc.id}","处理冲突",true) } }
+            Gap()
+        }
+        items(b.receiptConflicts.keys.toList(),key={ "claim/$it" }) { key ->
+            val rows=b.receiptConflicts.getValue(key)
+            Panel { Line("同一期次存在多笔确认","核对",rows.first().occurrence.orEmpty().substringAfterLast('@')) {
+                s.host.open("claim/$key","核对到账",true)
+            } }
             Gap()
         }
         items(doubtful,key={it.id}) { doc ->
@@ -129,10 +136,41 @@ fun ResolveSheet(id: String) {
 }
 
 @Composable
+fun ClaimsSheet(key: String) {
+    val s=app
+    val b=s.current
+    val entries=b.receiptConflicts[key].orEmpty()
+    var select by remember { mutableStateOf("") }
+    Editor("核对重复确认") {
+        Hint("两次操作关联了相同期次和分笔，目前均未计入余额。请选择保留的收入，或确认是独立到账。")
+        entries.forEach { e ->
+            Panel {
+                Line(e.category,if (s.mask) "••••" else Money.text(e.minor,b.account(e.account).currency),
+                    "${e.date} · ${b.account(e.account).label} ${e.note}")
+                TextAction("仅保留这笔") { select=e.id }
+            }
+            Gap()
+        }
+        if (entries.size>1) Action("全部作为不同分笔入账",secondary=true) { select="all" }
+    }
+    if (select.isNotBlank()) Confirm("确认处理方式？",
+        if (select=="all") "每笔收入都将计入余额。" else "其余记录移至最近删除，可恢复。",
+        "确认",cancel={select=""}) {
+        val keep=select.takeIf { it!="all" }
+        select=""
+        s.save { book ->
+            require(book.receiptConflicts[key]==entries) { "冲突内容有变化，请重新核对" }
+            book.resolveInstallments(key,keep)
+        }
+    }
+}
+
+@Composable
 fun ConnectSheet(mode: String) {
     val s=app
     val legacy=mode=="legacy"
     val create=mode=="new"
+    val previous = remember { if (legacy) s.host.previousDatabase() else null }
     var token by remember { mutableStateOf("") }
     var link by remember { mutableStateOf("") }
     var sources by remember { mutableStateOf<List<Source>>(emptyList()) }
@@ -190,6 +228,15 @@ fun ConnectSheet(mode: String) {
                 legacy -> "旧交易库。只需读取权限，应用不会改写原交易和总结库。"
                 else -> "新版数据库，并允许读取、插入和更新内容。"
             })
+            if (previous != null) {
+                Hint("发现旧版连接。读取后仍需只读检查，确认接入时才会把令牌移入安全存储并移除旧明文。")
+                Action("填入本机旧版连接",secondary=true) {
+                    link=previous
+                    token=s.host.secret("v1").orEmpty()
+                    reset()
+                }
+                Gap()
+            }
             Panel {
                 Input("内部连接令牌",token,"仅存入本机安全凭据库",secure=true) { token=it;reset() }
                 if (created.isBlank()) {

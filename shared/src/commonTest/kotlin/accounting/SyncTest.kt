@@ -146,6 +146,32 @@ class SyncTest {
         assertEquals(2000,a.value.occurrences(day).single().remaining)
     }
 
+    @Test fun handLinkedAndGeneratedClaimsCannotDoubleCountOneInstallment() = runTest {
+        val cloud = Workspace()
+        val a = Memory(book)
+        val sync = Synchronizer(cloud.api,a)
+        val c = sync.sync(connection)
+        val manual = Entry(direction=Direction.INCOME,date=day,account=pocket.id,minor=100000,
+            category="工资",quote=price,note="手工")
+        val separate = a.value.edit(manual)
+        val b = Memory(separate.receive(separate.occurrences(day).single(),100000,100000,pocket.id,
+            day,price,false,manual))
+        a.value = salary(a.value,100000)
+        sync.sync(c)
+        val peer = Synchronizer(cloud.api,b)
+        peer.sync(c)
+        val key=b.value.receiptConflicts.keys.single()
+        assertEquals(0,b.value.balance(pocket.id))
+        assertEquals(200000,b.value.resolveInstallments(key,null).balance(pocket.id))
+        assertFails { salary(b.value,100000) }
+        b.value=b.value.resolveInstallments(key,manual.id)
+        peer.sync(c)
+        sync.sync(c)
+        assertEquals(0,a.value.conflictCount)
+        assertEquals(100000,a.value.balance(pocket.id))
+        assertEquals(manual.id,a.value.entries.single().id)
+    }
+
     @Test fun duplicateRemotePagesAreCountedOnce() {
         val b = salary(book,100000)
         val rows = b.documents.values.map { Remote(newId(),connection.book,it.current) }
@@ -206,6 +232,87 @@ class SyncTest {
         }),"test")
         assertFailsWith<ConnectionError> { api.request("databases/$source") }
         assertEquals(3,count)
+    }
+
+    @Test fun numericJsonDoesNotRequireFloatingMoney() {
+        assertEquals("1300",wireDecimal("1300.00"))
+        assertEquals("8.03",wireDecimal("803e-2"))
+        assertEquals("0.025",wireDecimal("2.5E-2"))
+        assertEquals("-870",wireDecimal("-8.7e+2"))
+        assertEquals("0",wireDecimal("0.0"))
+        assertNull(wireDecimal("1e999999"))
+        assertNull(Money.parse(wireDecimal("12.01")!!,"JPY"))
+    }
+
+    @Test fun templateDiscoveryAndViewsUseTheSameTarget() = runTest {
+        val db=newId()
+        val parent=newId()
+        val views=mutableListOf<String>()
+        var creates=0
+        val api=Notion(HttpClient(MockEngine { req ->
+            val raw=req.body.toByteArray().decodeToString()
+            val body=if (raw.isEmpty()) obj() else format.parseToJsonElement(raw).jsonObject
+            val result=when(req.url.encodedPath) {
+                "/v1/databases" -> {
+                    assertEquals(parent,body.child("parent").str("page_id"))
+                    assertEquals(HttpMethod.Post,req.method)
+                    assertTrue(body.child("initial_data_source").child("properties").keys.containsAll(schema.keys))
+                    assertFalse(raw.contains("local-fixture"))
+                    creates++
+                    obj("id" to db,"data_sources" to JsonArray(listOf(obj("id" to source))))
+                }
+                "/v1/views" -> {
+                    assertEquals(source,body.str("data_source_id"))
+                    assertEquals(db,body.str("database_id"))
+                    views+=body.required("name")
+                    obj("id" to newId())
+                }
+                "/v1/databases/$db" -> obj("id" to db,"data_sources" to JsonArray(listOf(obj("id" to source,"name" to "交易"))))
+                else -> error("unexpected call")
+            }
+            respond(result.toString())
+        }),"local-fixture")
+        assertEquals(db to source,api.create(parent))
+        api.createViews(db,source)
+        assertEquals(1,creates)
+        assertEquals(listOf("本月流水","收入","支出","转账","待到账"),views)
+        assertEquals(listOf(Source(source,"交易")),api.discover(db))
+    }
+
+    @Test fun invalidCredentialsAndBrokenCursorsStopWithoutWriting() = runTest {
+        var calls=0
+        val blocked=Notion(HttpClient(MockEngine {
+            calls++
+            respond("""{"message":"private-response-data"}""",HttpStatusCode.Unauthorized)
+        }),"never-echo")
+        val storage=Memory(book)
+        val caught=assertFailsWith<ConnectionError> { Synchronizer(blocked,storage).sync(connection) }
+        assertFalse(caught.message.orEmpty().contains("never-echo"))
+        assertFalse(caught.message.orEmpty().contains("private-response-data"))
+        assertEquals(1,calls)
+        assertSame(book,storage.value)
+        val duplicate=Notion(HttpClient(MockEngine { respond(results(emptyList(),"loop").toString()) }),"mock")
+        assertFailsWith<IllegalArgumentException> { duplicate.pages(source,mapping) }
+        assertSame(book,storage.value)
+    }
+
+    @Test fun offlineChangesToDifferentBooksStayIsolated() = runTest {
+        val cloud=Workspace()
+        val local=Memory(book)
+        val sender=Synchronizer(cloud.api,local)
+        val connected=sender.sync(connection)
+        val id=local.value.documents.getValue(pocket.id).page!!
+        val record=cloud.pages.remove(id)!!
+        assertFails { sender.sync(connected,true) }
+        assertEquals(2,local.value.accounts.size)
+        cloud.pages[id]=JsonObject(record+("in_trash" to JsonPrimitive(true)))
+        // The plan still depends on this account, so remote trash does not silently orphan it.
+        assertFails { sender.sync(connected,true) }
+        assertEquals(2,local.value.accounts.size)
+        val replacement=Book.new()
+        local.value=replacement
+        assertFails { sender.sync(connected) }
+        assertSame(replacement,local.value)
     }
 
     @Test fun legacyMappingAndPublicRates() {

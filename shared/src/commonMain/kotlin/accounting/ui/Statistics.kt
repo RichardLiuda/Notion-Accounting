@@ -100,13 +100,17 @@ fun StatisticsPage() {
                 }
             }
         }
-        if (transfers.isNotEmpty()) item {
+        if (transfers.isNotEmpty() || b.accounts.any { it.currency!=base }) item {
+            val revaluation=remember(span,b) { b.revaluation(span) }
             Section("转账与换汇")
             Panel {
                 Line("转账", "${transfers.size} 笔", "仅手续费计入支出") { s.host.open("reportList/moves","转账明细",false) }
                 Rule()
                 Line("成交价差",if (s.mask) "••••••" else "${Money.text(spreads.sum(),base)} $base",
                     if (spreads.size<transfers.size) "${transfers.size-spreads.size} 笔缺少估值报价" else "按转账时的报表报价估值")
+                Rule()
+                Line("重估变动",if (s.mask) "••••••" else revaluation?.let { "${Money.text(it,base)} $base" } ?: "缺少报价",
+                    "外币余额因报价变化产生的差额，不计入收支")
             }
         }
         if (rows.isEmpty()) item { Gap(); Hint("试试其他期间，或轻点右上角的加号记一笔。") }
@@ -202,7 +206,7 @@ fun ReportDetails(route: String) {
     ScreenList {
         item { TotalsCard(b.totals(rows),"结余") }
         if (rows.isEmpty()) item { Gap(); Empty(Symbol.Calendar,"没有流水","该日期没有记账记录。") }
-        transactions(rows,s)
+        transactions(rows,s,b)
     }
 }
 

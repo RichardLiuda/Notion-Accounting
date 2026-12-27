@@ -67,7 +67,8 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
                 val b = withContext(Dispatchers.Default) { store.load() }
                 connection = store.option("connection")?.takeIf { it.isNotBlank() }?.let { format.decodeFromString<Connection>(it) }
                 legacyLink = store.option("legacy")?.takeIf { it.isNotBlank() }?.let { format.decodeFromString<LegacyLink>(it) }
-                appearance = Appearance.entries.find { it.name == store.option("appearance") } ?: Appearance.SYSTEM
+                val savedAppearance = store.option("appearance")
+                appearance = Appearance.entries.find { it.name == savedAppearance } ?: Appearance.SYSTEM
                 mask = store.option("mask") == "true"
                 reminders = store.option("reminders") == "true"
                 rollbackAvailable = !store.option("rollback").isNullOrEmpty()
@@ -120,7 +121,7 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
     fun notifyUser(value: String) {
         toast?.cancel()
         message = value
-        toast = scope.launch { delay(4000); message = "" }
+        toast = scope.launch { delay(if (value.length<=12) 2000L else 4800L); message = "" }
     }
 
     private fun preference(key: String, value: String) {
@@ -254,5 +255,6 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
 
 fun Book.occurrence(key: String): Occurrence? {
     val date = runCatching { LocalDate.parse(key.substringAfterLast('@')) }.getOrNull() ?: return null
+    if (date.year !in 1900..2200 || plans.none { it.id == key.substringBeforeLast('@') }) return null
     return occurrences(date,true).find { it.key == key }
 }

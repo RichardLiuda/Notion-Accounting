@@ -7,8 +7,14 @@ final class LedgerTests: XCTestCase {
         continueAfterFailure = false
         app.launchEnvironment["UI_TEST_ACCOUNTING_DB"] = UUID().uuidString
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+        if name.contains("testAndroidBackup") {
+            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "AndroidSample", withExtension: "json"))
+            app.launchEnvironment["UI_TEST_ARCHIVE"] = try String(contentsOf: url, encoding: .utf8)
+        }
         app.launch()
-        XCTAssertTrue(app.buttons["new-entry"].waitForExistence(timeout: 20))
+        if !name.contains("testAndroidBackup") {
+            XCTAssertTrue(app.buttons["new-entry"].waitForExistence(timeout: 20))
+        }
     }
 
     private func item(_ text: String) -> XCUIElement {
@@ -33,7 +39,7 @@ final class LedgerTests: XCTestCase {
         capture("流水起始页")
         app.buttons["new-entry"].tap()
         tap("收入")
-        let input = app.textFields.firstMatch
+        let input = app.textViews.matching(NSPredicate(format: "label BEGINSWITH %@", "金额")).firstMatch
         XCTAssertTrue(input.waitForExistence(timeout: 6))
         input.tap()
         input.typeText("4321.09")
@@ -46,7 +52,88 @@ final class LedgerTests: XCTestCase {
         capture("重启后的收入")
         app.buttons["new-entry"].tap()
         tap("取消")
+        XCTAssertTrue(item("取消").waitForNonExistence(timeout: 5))
+        XCTAssertFalse(item("保留这次输入？").exists)
         XCTAssertTrue(item("4,321.09").waitForExistence(timeout: 8))
+    }
+
+    private func type(_ label: String, _ value: String, file: StaticString = #filePath, line: UInt = #line) {
+        let field = app.textViews.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 8), "找不到输入框 " + label, file: file, line: line)
+        field.tap()
+        field.typeText(value)
+    }
+
+    private func expect(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(item(label).waitForExistence(timeout: 9), "找不到 " + label, file: file, line: line)
+    }
+
+    func testSalaryAndCurrencyTransfer() {
+        expect("从第一笔开始")
+        app.tabBars.buttons["账户"].tap()
+        tap("添加账户")
+        type("账户名称", "Dollar")
+        tap("币种")
+        tap("USD")
+        tap("保存")
+        expect("0.00 USD")
+        tap("汇率")
+        tap("添加手动报价")
+        type("1 USD =", "7.20")
+        tap("保存")
+        expect("7.2 CNY")
+        app.navigationBars.buttons.firstMatch.tap()
+
+        app.tabBars.buttons["计划"].tap()
+        tap("添加周期收入")
+        type("每期预计金额", "1000")
+        tap("保存")
+        expect("1,000.00 USD")
+        capture("工资待确认")
+        tap("每月工资")
+        tap("确认")
+        expect("未来一年")
+        XCTAssertTrue(item("今天").waitForNonExistence(timeout: 5))
+        app.tabBars.buttons["账户"].tap()
+        expect("1,000.00 USD")
+        tap("转账与换汇")
+        type("金额", "100")
+        type("实际到账", "718")
+        tap("收起键盘")
+        type("手续费", "1")
+        tap("收起键盘")
+        capture("跨币种转账")
+        tap("保存")
+        expect("899.00 USD")
+        expect("718.00 CNY")
+        expect("7,190.80")
+        capture("外币与本币余额")
+        app.tabBars.buttons["统计"].tap()
+        expect("7,192.80")
+        expect("7,200.00")
+        expect("7.20")
+        capture("收支与手续费")
+        app.terminate()
+        app.launch()
+        expect("7,192.80")
+    }
+
+    func testAndroidBackup() {
+        // This fixture was exported through the Android system picker with only synthetic transactions.
+        expect("恢复预览")
+        expect("2 笔")
+        capture("Android 备份预览")
+        tap("用此备份替换本机账本")
+        tap("替换")
+        XCTAssertTrue(item("恢复预览").waitForNonExistence(timeout: 10))
+        app.tabBars.buttons["账户"].tap()
+        expect("899.00 USD")
+        expect("718.00 CNY")
+        capture("Android 备份在 iPhone 恢复")
+        app.tabBars.buttons["流水"].tap()
+        app.buttons["open-settings"].tap()
+        tap("最近删除")
+        expect("4,321.09 CNY")
     }
 
     func testExampleNavigation() {

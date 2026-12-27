@@ -74,6 +74,30 @@ fun Book.spread(entry: Entry): Long? {
     return received - paid
 }
 
+/** Separate change in the reporting value of foreign balances from transfer spread.
+ * Missing opening, movement or closing prices make the result incomplete, never zero. */
+fun Book.revaluation(span: Span): Long? {
+    var result = 0L
+    for (pocket in accounts.filter { it.currency != settings.base }) {
+        val start = span.start.shift(-1)
+        val code = pocket.currency
+        fun value(minor: Long, q: Quote?): Long? = if (minor==0L) 0L else Money.convert(minor,code,settings.base,q?.rate)
+        val opening = value(balance(pocket.id,start),quote(code,start)) ?: return null
+        val closing = value(balance(pocket.id,span.end),quote(code,span.end)) ?: return null
+        var change = closing - opening
+        if (pocket.since != null && pocket.since in span)
+            change -= value(pocket.opening,quote(code,pocket.since)) ?: return null
+        for (e in entries) {
+            if (e.pending || e.date !in span || pocket.since != null && e.date < pocket.since) continue
+            if (e.account == pocket.id) change -= value(e.signed,if (e.transfer) e.sentQuote else e.quote) ?: return null
+            if (e.destination == pocket.id) change -= value(e.received,e.receivedQuote) ?: return null
+            if (e.feeAccount == pocket.id) change += value(e.fee,e.feeQuote) ?: return null
+        }
+        result += change
+    }
+    return result
+}
+
 fun Book.breakdown(rows: List<Entry>, income: Boolean): List<Pair<String,Long>> =
     rows.asSequence().filter { !it.pending && (it.direction == Direction.INCOME) == income }
         .mapNotNull { e -> reported(e)?.takeIf { it != 0L }?.let { (if (e.transfer) "手续费" else e.category) to it } }

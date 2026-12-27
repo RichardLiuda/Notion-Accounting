@@ -10,6 +10,7 @@ interface MobileHost {
     fun close()
     fun select(tab: Int)
     fun theme(value: String)
+    fun previousDatabase(): String?
     fun secret(slot: String): String?
     fun saveSecret(slot: String, value: String): Boolean
     fun saveBackup(contents: String)

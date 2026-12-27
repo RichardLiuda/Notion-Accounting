@@ -33,14 +33,24 @@ final class Coordinator: NSObject, ObservableObject, MobileHost, UNUserNotificat
     @Published var importing = false
     private var scheduleID = UUID()
     private let notices = UNUserNotificationCenter.current()
+    #if DEBUG
+    private let testingDB = ProcessInfo.processInfo.environment["UI_TEST_ACCOUNTING_DB"].flatMap { UUID(uuidString: $0) }
+    private var testing: Bool { testingDB != nil }
+    #else
+    private let testing = false
+    #endif
 
     lazy var client: AppleClient = {
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         #if DEBUG
-        if let input = ProcessInfo.processInfo.environment["UI_TEST_ACCOUNTING_DB"], let id = UUID(uuidString: input) {
+        if let id = testingDB {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("test-" + id.uuidString + ".db")
-            return AppleClient(host: self, path: url.path)
+            let isolated = AppleClient(host: self, path: url.path)
+            if let contents = ProcessInfo.processInfo.environment["UI_TEST_ARCHIVE"] {
+                DispatchQueue.main.async { isolated.backup(contents: contents) }
+            }
+            return isolated
         }
         #endif
         return AppleClient(host: self, path: directory.appendingPathComponent("ledger-v2.db").path)
@@ -79,7 +89,10 @@ final class Coordinator: NSObject, ObservableObject, MobileHost, UNUserNotificat
          kSecAttrAccount as String: slot]
     }
 
+    func previousDatabase() -> String? { nil }
+
     func secret(slot: String) -> String? {
+        guard !testing else { return nil }
         var request = query(slot)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -90,6 +103,7 @@ final class Coordinator: NSObject, ObservableObject, MobileHost, UNUserNotificat
     }
 
     func saveSecret(slot: String, value: String) -> Bool {
+        guard !testing else { return value.isEmpty }
         let request = query(slot)
         if value.isEmpty {
             let result = SecItemDelete(request as CFDictionary)
@@ -130,6 +144,7 @@ final class Coordinator: NSObject, ObservableObject, MobileHost, UNUserNotificat
     }
 
     func alerts(values: [LedgerKit.Reminder], requestPermission: Bool) {
+        guard !testing else { return }
         scheduleID = UUID()
         let current = scheduleID
         notices.removeAllPendingNotificationRequests()

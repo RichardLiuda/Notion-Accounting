@@ -1,12 +1,14 @@
 package com.RichardLiu.notionaccounting
 
 import accounting.androidStore
+import accounting.storage.Store
 import accounting.ui.*
 import android.Manifest
 import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
-import android.net.Uri
+import androidx.core.net.toUri
+import androidx.core.content.edit
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -52,8 +54,9 @@ internal class CredentialStore(context: Context) {
 
 internal data class Destination(val route: String,val title: String)
 
-internal class MobileModel(application: Application): AndroidViewModel(application),MobileHost {
-    private val context=application.applicationContext
+internal open class MobileModel(application: Application, store: Store): AndroidViewModel(application),MobileHost {
+    constructor(application: Application): this(application,androidStore(application))
+    private val context: Application get() = getApplication()
     private val credentials=CredentialStore(context)
     var tab by mutableIntStateOf(0)
     val stacks=List(4) { mutableStateListOf<Destination>() }
@@ -64,7 +67,7 @@ internal class MobileModel(application: Application): AndroidViewModel(applicati
     var alertRequest: (()->Unit)?=null
     var pendingFile: String?=null
     var pendingAlerts=emptyList<Reminder>()
-    val session=LedgerSession(this,androidStore(context))
+    val session=LedgerSession(this,store)
 
     override fun onCleared() { session.close() }
     override fun open(route: String, title: String, modal: Boolean) {
@@ -81,8 +84,18 @@ internal class MobileModel(application: Application): AndroidViewModel(applicati
         stacks[tab].clear()
     }
     override fun theme(value: String) = Unit
-    override fun secret(slot: String)=credentials.get(slot)
-    override fun saveSecret(slot: String,value: String)=credentials.save(slot,value)
+    private val oldPreferences get() = context.getSharedPreferences("notion_settings",Context.MODE_PRIVATE)
+    override fun previousDatabase() = oldPreferences.getString("NOTION_DATABASE_ID",null)
+        ?.takeIf { it.isNotBlank() && oldPreferences.contains("NOTION_API_KEY") }
+    override fun secret(slot: String): String? = if (slot=="v1") oldPreferences.getString("NOTION_API_KEY",null) else credentials.get(slot)
+    override fun saveSecret(slot: String,value: String): Boolean {
+        if (!credentials.save(slot,value)) return false
+        // Only migrate a credential the user selected and successfully verified in read-only mode.
+        if (slot=="legacy" && value.isNotEmpty() && value==oldPreferences.getString("NOTION_API_KEY",null)) {
+            oldPreferences.edit(commit=true) { remove("NOTION_API_KEY") }
+        }
+        return true
+    }
     override fun saveBackup(contents: String) {
         pendingFile=contents
         saveRequest?.invoke("Notion-Accounting-${session.day}.json")
@@ -134,13 +147,13 @@ class ReminderReceiver: BroadcastReceiver() {
             val previous=pref.getInt("count",0)
             for (i in 0 until maxOf(previous,values.size)) {
                 val item=values.getOrNull(i)
-                val alarm=Intent(context,ReminderReceiver::class.java).setData(Uri.parse("ledger-reminder://local/$i"))
+                val alarm=Intent(context,ReminderReceiver::class.java).setData("ledger-reminder://local/$i".toUri())
                     .putExtra(EXTRA,item?.key)
                 val pending=PendingIntent.getBroadcast(context,i,alarm,flags)
                 if (item==null) alarms.cancel(pending)
                 else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,item.epochSeconds*1000,pending)
             }
-            pref.edit().putInt("count",values.size).apply()
+            pref.edit { putInt("count",values.size) }
         }
     }
 }

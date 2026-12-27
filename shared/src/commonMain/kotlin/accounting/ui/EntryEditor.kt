@@ -24,7 +24,7 @@ internal fun RateInput(f: Form,key: String,currency: String,day: LocalDate,old: 
     val b = app.current
     if (currency == b.settings.base) return
     val last = b.quote(currency,day)
-    val quote = f[key].takeIf { it.isNotEmpty() }?.let { Money.rate(it) } ?: last?.takeIf { it.date == day }?.rate
+    val quote = if (f[key].isBlank()) last?.takeIf { it.date == day }?.rate else Money.rate(f[key])
     Gap()
     Panel {
         Input("$title · $currency",f[key],if (last != null && last.date==day) Money.quote(last.rate) else "选填",true) { f[key]=it }
@@ -119,11 +119,11 @@ fun EntryEditor(route: String) {
         val two = b.quote(dst!!.currency,date)?.rate
         if (one!=null && two!=null) Money.cross(two,one) else null
     } else null
-    val proposedRate = Money.rate(f["exchange"]) ?: estimatedRate
+    val proposedRate = if (f["exchange"].isBlank()) estimatedRate else Money.rate(f["exchange"])
     val exact = if (cross && dst != null) Money.parse(f["received"],dst.currency) else sent
     val received = exact ?: dst?.let { Money.convert(sent,src.currency,it.currency,proposedRate) }
     val price = if (cross && dst!=null && received!=null) Money.exchange(sent,src.currency,received,dst.currency) else null
-    val title = when { refund -> "记录退款"; posting -> "确认到账"; old!=null -> "编辑流水"; else -> "记一笔" }
+    val title = when { kind=="transfer" -> "转账与换汇"; refund -> "记录退款"; posting -> "确认到账"; old!=null -> "编辑流水"; else -> "记一笔" }
     fun save() {
         f.amount("amount",src.currency)
         if (transfer) {
@@ -144,10 +144,10 @@ fun EntryEditor(route: String) {
         val e=Entry(id=f["id"],direction=dir,date=date,account=src.id,minor=sent,
             category=if (transfer) "转账" else f["tag"],note=f["note"].trim(),quote=quote,
             pending=incoming && f.flag("pending") && linked==null,
-            destination=if (transfer) dst?.id else null, received=if (transfer) received!! else 0L,
+            destination=if (transfer) dst?.id else null, received=if (transfer) received ?: 0L else 0L,
             fee=fee,feeAccount=if (fee>0) accountFee.id else null,feeQuote=feeQuote,
             originalCurrency=original,originalMinor=original?.let { f.amount("originalAmount",it) } ?: 0,
-            refundOf=if (refund) key else old?.refundOf,occurrence=linked,appliedMinor=applied,
+            refundOf=if (refund) key else old?.refundOf,occurrence=linked,appliedMinor=applied,installment=old?.installment,
             legacyPage=old?.legacyPage,legacyRevision=old?.legacyRevision,
             sentQuote=if (transfer) old?.sentQuote ?: (feeQuote?.takeIf { accountFee==src } ?: b.quote(src.currency,date)) else null,
             receivedQuote=if (transfer && dst!=null) old?.receivedQuote ?: b.quote(dst.currency,date) else null)

@@ -7,9 +7,9 @@ fun Book.receive(
     target: Occurrence, amount: Long, applied: Long, destination: String, date: LocalDate,
     quote: Quote?, closeRemainder: Boolean, link: Entry? = null,
 ): Book {
-    require(documents.values.none { (it.remote?.item as? Entry)?.occurrence == target.key }) { "该期有待核对的收入" }
+    require(receiptConflicts.values.none { it.first().occurrence == target.key } && documents.values.none { (it.remote?.item as? Entry)?.occurrence == target.key }) { "该期有待核对的收入" }
     val current = occurrences(target.expected).firstOrNull { it.key == target.key }
-    require(current != null && !current.completed && current.paid == target.paid) { "该期状态已变化，请重新核对" }
+    require(current != null && !current.completed && current == target) { "该期状态已变化，请重新核对" }
     val plan = current.plan
     val currency = account(destination).currency
     val paidInPlanCurrency = if (currency == plan.currency) amount else applied
@@ -25,20 +25,34 @@ fun Book.receive(
     val stem = "receipt:${target.key}"
     val installment = generateSequence(0) { it + 1 }.map { if (it == 0) stem else "$stem#$it" }
         .first { documents[it]?.let { doc -> doc.current.removed && doc.remote == null } != false }
+    val taken = current.payments.mapNotNullTo(mutableSetOf()) { it.installment }
+    val position = generateSequence(0) { it + 1 }.first { it !in taken }
     val payment = (original ?: Entry(
         id = installment,
         direction = Direction.INCOME, date = date, account = destination, minor = amount, category = plan.category,
         note = plan.title, quote = quote,
         originalCurrency = plan.currency.takeIf { it != currency },
         originalMinor = if (currency != plan.currency) paidInPlanCurrency else 0
-    )).copy(occurrence = target.key, appliedMinor = paidInPlanCurrency)
+    )).copy(occurrence = target.key, appliedMinor = paidInPlanCurrency, installment = position)
     return if (settled && paidInPlanCurrency < current.remaining) edit(payment, Decision(target.key, Resolution.SETTLE))
     else edit(payment, remove = setOf("decision:${target.key}"))
 }
 
+fun Book.resolveInstallments(key: String, keep: String?): Book {
+    val group = requireNotNull(receiptConflicts[key]) { "这组收入已处理，请刷新" }
+    if (keep != null) {
+        require(group.any { it.id == keep }) { "未找到选中的收入" }
+        return edit(remove = group.filterNot { it.id == keep }.mapTo(mutableSetOf()) { it.id })
+    }
+    val high = items.filterIsInstance<Entry>().filter { it.occurrence == group.first().occurrence }
+        .maxOf { it.installment ?: 0 }
+    val separate = group.sortedBy { it.id }.drop(1).mapIndexed { index, e -> e.copy(installment = high + index + 1) }
+    return edit(*separate.toTypedArray())
+}
+
 fun Book.unlink(payment: Entry): Book {
     require(payment.occurrence != null)
-    return edit(payment.copy(occurrence = null, appliedMinor = 0), remove = setOf("decision:${payment.occurrence}"))
+    return edit(payment.copy(occurrence = null, appliedMinor = 0, installment = null), remove = setOf("decision:${payment.occurrence}"))
 }
 
 fun Book.delete(entry: Entry) = edit(remove = setOfNotNull(entry.id, entry.occurrence?.let { "decision:$it" }))
@@ -56,8 +70,10 @@ fun Book.revise(old: Plan, updated: Plan, from: LocalDate): Book {
 
 fun Book.importLegacy(rows: List<Legacy>, pocket: Account, type: Direction, dateOverride: LocalDate? = null): Book {
     require(type == Direction.EXPENSE || type == Direction.INCOME)
+    val pending = legacy.associateBy { it.page }
+    require(rows.distinctBy { it.page }.size == rows.size) { "选中的旧账中有重复页面" }
     val changes = rows.map { raw ->
-        require(legacy.any { it.page == raw.page }) { "已核对过该记录" }
+        require(pending[raw.page] == raw) { "记录已更改或已核对，请刷新后重试" }
         val amount = Money.parse(raw.amount.removePrefix("-"), pocket.currency)
         require(amount != null && amount > 0) { "请核对原金额与账户币种" }
         val date = dateOverride ?: requireNotNull(raw.day) { "请选择发生日期" }
@@ -80,8 +96,11 @@ fun Book.addPrices(prices: List<Rate>): Book {
             e.pending -> null
             !e.transfer && e.quote == null ->
                 selected[account(e.account).currency to e.date]?.let { e.copy(quote = it.quote) }
-            e.fee > 0 && e.feeQuote == null ->
-                selected[account(e.feeAccount!!).currency to e.date]?.let { e.copy(feeQuote = it.quote) }
+            e.transfer -> {
+                fun price(id: String?) = id?.let { selected[account(it).currency to e.date]?.quote }
+                e.copy(sentQuote=e.sentQuote ?: price(e.account),receivedQuote=e.receivedQuote ?: price(e.destination),
+                    feeQuote=e.feeQuote ?: price(e.feeAccount)).takeIf { it!=e }
+            }
             else -> null
         }
     }

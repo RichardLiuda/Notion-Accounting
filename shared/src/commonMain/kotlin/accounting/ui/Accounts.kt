@@ -132,7 +132,7 @@ fun PocketPage(id: String) {
             }
             if (rows.isEmpty()) Hint("这个账户暂时还没有交易。")
         }
-        transactions(rows,s)
+        transactions(rows,s,b)
     }
 }
 

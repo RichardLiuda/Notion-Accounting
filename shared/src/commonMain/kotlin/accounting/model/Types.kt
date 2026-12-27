@@ -87,6 +87,7 @@ data class Entry(
     val refundOf: String? = null,
     val occurrence: String? = null,
     val appliedMinor: Long = 0,
+    val installment: Int? = null,
     val legacyPage: String? = null,
     val legacyRevision: String? = null,
     val sentQuote: Quote? = null,

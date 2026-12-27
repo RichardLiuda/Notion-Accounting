@@ -42,12 +42,19 @@ class Book(val documents: Map<String, Document>) {
     val accounts = items.filterIsInstance<Account>().sortedWith(compareBy({ it.hidden }, { it.name }, { it.currency }))
     val activeAccounts get() = accounts.filterNot { it.hidden }
     private val pockets = accounts.associateBy { it.id }
-    val entries = items.filterIsInstance<Entry>().sortedWith(
+    private val allEntries = items.filterIsInstance<Entry>()
+    // A hand-linked payment and an automatically created one may have different ids
+    // but claim the same installment. Quarantine both until explicitly resolved.
+    val receiptConflicts = allEntries.filter { it.occurrence != null && it.installment != null }
+        .groupBy { "${it.occurrence}/${it.installment}" }.filterValues { it.size > 1 }
+    private val contested = receiptConflicts.values.flatten().mapTo(mutableSetOf()) { it.id }
+    val entries = allEntries.filterNot { it.id in contested }.sortedWith(
         compareByDescending<Entry> { it.date }.thenByDescending { documents[it.id]?.current?.changed }.thenBy { it.id })
     val plans = items.filterIsInstance<Plan>().sortedBy { it.start }
     val quotes = items.filterIsInstance<Rate>().filter { it.base == settings.base }.sortedByDescending { it.quote.date }
     val decisions = items.filterIsInstance<Decision>().associateBy { it.occurrence }
     val conflicts = documents.values.filter { it.remote != null }
+    val conflictCount get() = conflicts.size + receiptConflicts.size
     val unsent get() = documents.values.count { it.dirty && it.remote == null && it.current.item !is Legacy }
     val legacy = items.filterIsInstance<Legacy>().filterNot { raw ->
         documents["import:${raw.page}"]?.let { it.current.removed || (it.current.item as? Entry)?.legacyRevision == raw.edited } == true
@@ -60,10 +67,11 @@ class Book(val documents: Map<String, Document>) {
         if (currency == settings.base) Quote(Money.ONE, date, "本位币")
         else quotes.firstOrNull { it.currency == currency && it.quote.date <= date }?.quote
 
-    fun balance(id: String): Long {
+    fun balance(id: String, through: LocalDate? = null): Long {
         val pocket = account(id)
+        if (through != null && pocket.since != null && pocket.since>through) return 0L
         return pocket.opening + entries.sumOf { e ->
-            if (e.pending || (pocket.since != null && e.date < pocket.since)) 0L else
+            if (e.pending || through != null && e.date>through || (pocket.since != null && e.date < pocket.since)) 0L else
                 (if (e.account == id) e.signed else 0L) +
                 (if (e.destination == id) e.received else 0L) -
                 (if (e.feeAccount == id) e.fee else 0L)
@@ -105,7 +113,7 @@ class Book(val documents: Map<String, Document>) {
         }.sortedBy { it.due }.toList()
     }
 
-    fun isBlank() = entries.isEmpty() && plans.isEmpty() && legacy.isEmpty() && accounts.all { it.opening == 0L }
+    fun isBlank() = allEntries.isEmpty() && plans.isEmpty() && legacy.isEmpty() && accounts.all { it.opening == 0L }
     fun archive() = Archive(documents = documents.values.toList())
 
     fun edit(vararg changed: Item, remove: Set<String> = emptySet()): Book {
@@ -117,10 +125,10 @@ class Book(val documents: Map<String, Document>) {
             require(old == null || old.current.item::class == item::class) { "记录标识重复" }
             if (old?.effective == item) continue
             if (item is Account && old?.effective is Account && (old.effective as Account).currency != item.currency) {
-                require(entries.none { it.involves(item.id) } && plans.none { it.account == item.id }) { "已有流水或计划的账户不能更改币种" }
+                require(allEntries.none { it.involves(item.id) } && plans.none { it.account == item.id }) { "已有流水或计划的账户不能更改币种" }
             }
             if (item is Settings && item.base != settings.base) {
-                require(entries.isEmpty()) { "已有交易，请保留原本位币以保护历史汇率" }
+                require(allEntries.isEmpty()) { "已有交易，请保留原本位币以保护历史汇率" }
             }
             val version = Version(item, superseded = old?.current?.superseded.orEmpty())
             next[item.id] = old?.copy(current = version) ?: Document(version)
@@ -156,7 +164,7 @@ class Book(val documents: Map<String, Document>) {
         }
         if (originalCurrency != null) require(originalCurrency in Money.currencies && originalMinor in 1..Money.MAX) { "原币金额无效" }
         if (refundOf != null) {
-            val original = entries.find { it.id == refundOf }
+            val original = documents[refundOf]?.effective as? Entry
             require(direction == Direction.REFUND && original?.direction == Direction.EXPENSE && account == original.account) {
                 "关联退款必须退回原支出账户，请检查原交易"
             }
@@ -165,12 +173,13 @@ class Book(val documents: Map<String, Document>) {
         if (quote != null || feeQuote != null) {
             require(listOfNotNull(quote, feeQuote).all { it.rate in 1..Money.MAX } && reported(this) != null) { "汇率或折算金额超出范围" }
         }
+        require(installment == null || occurrence != null && installment >= 0) { "收入分笔编号无效" }
         if (occurrence != null) {
             require(direction == Direction.INCOME && !pending && appliedMinor in 1..Money.MAX) { "只有实收收入能关联计划" }
-            val plan = plans.find { it.id == occurrence.substringBeforeLast('@') }
+            val plan = documents[occurrence.substringBeforeLast('@')]?.effective as? Plan
             requireNotNull(plan) { "找不到对应的周期计划" }
             val due = LocalDate.parse(occurrence.substringAfterLast('@'))
-            require(due in plan.dates(due)) { "计划日期与实收流水不符" }
+            require(due.year in 1900..2200 && due in plan.dates(due)) { "计划日期与实收流水不符" }
             require(plan.currency != src.currency || appliedMinor == minor) { "实收与抵扣金额不符" }
         }
     }
@@ -197,7 +206,7 @@ class Book(val documents: Map<String, Document>) {
         items.filterIsInstance<Rate>().forEach {
             require(it.currency in Money.currencies && it.base in Money.currencies && it.quote.rate in 1..Money.MAX) { "报价无效" }
         }
-        entries.forEach { validateEntry(it) }
+        allEntries.forEach { validateEntry(it) }
         val byId = entries.associateBy { it.id }
         entries.filter { it.refundOf != null }.groupBy { it.refundOf!! }.forEach { (id, refunds) ->
             require(refunds.sumOf { it.minor } <= byId.getValue(id).minor) { "累计退款不能超过原支出" }
