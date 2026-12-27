@@ -7,153 +7,235 @@ import android.Manifest
 import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
-import androidx.core.net.toUri
-import androidx.core.content.edit
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.compose.runtime.*
 import androidx.core.app.NotificationCompat
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
-import kotlinx.coroutines.*
 import java.security.KeyStore
 import javax.crypto.*
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.*
 
 internal class CredentialStore(context: Context) {
-    private val pref=context.getSharedPreferences("notion-v2-sealed",Context.MODE_PRIVATE)
-    private val alias="notion-ledger-v2-key"
+    private val pref = context.getSharedPreferences("notion-v2-sealed", Context.MODE_PRIVATE)
+    private val alias = "notion-ledger-v2-key"
+
     private fun key(create: Boolean): SecretKey {
-        val store=KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias,null) as? SecretKey)?.let { return it }
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(alias, null) as? SecretKey)?.let {
+            return it
+        }
         check(create)
-        val builder=KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256)
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore")
-            .apply { init(builder.build()) }.generateKey()
+        val builder =
+            KeyGenParameterSpec.Builder(
+                    alias,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+            .apply { init(builder.build()) }
+            .generateKey()
     }
-    fun save(name: String,value: String): Boolean = runCatching {
+
+    fun save(name: String, value: String): Boolean = runCatching {
         if (value.isEmpty()) return pref.edit().remove(name).commit()
-        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE,key(true))
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key(true))
         cipher.updateAAD(name.toByteArray())
-        val bytes=cipher.iv + cipher.doFinal(value.toByteArray())
-        pref.edit().putString(name,Base64.encodeToString(bytes,Base64.NO_WRAP)).commit()
-    }.getOrDefault(false)
+        val bytes = cipher.iv + cipher.doFinal(value.toByteArray())
+        pref.edit().putString(name, Base64.encodeToString(bytes, Base64.NO_WRAP)).commit()
+    }
+        .getOrDefault(false)
 
     fun get(name: String): String? = runCatching {
-        val bytes=Base64.decode(pref.getString(name,null) ?: return null,Base64.NO_WRAP)
-        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE,key(false),GCMParameterSpec(128,bytes,0,12))
+        val bytes = Base64.decode(pref.getString(name, null) ?: return null, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, bytes, 0, 12))
         cipher.updateAAD(name.toByteArray())
-        cipher.doFinal(bytes,12,bytes.size-12).decodeToString()
-    }.getOrNull()
+        cipher.doFinal(bytes, 12, bytes.size - 12).decodeToString()
+    }
+        .getOrNull()
 }
 
-internal data class Destination(val route: String,val title: String)
+internal data class Destination(val route: String, val title: String)
 
-internal open class MobileModel(application: Application, store: Store): AndroidViewModel(application),MobileHost {
-    constructor(application: Application): this(application,androidStore(application))
-    private val context: Application get() = getApplication()
-    private val credentials=CredentialStore(context)
+internal open class MobileModel(application: Application, store: Store) :
+    AndroidViewModel(application), MobileHost {
+    constructor(application: Application) : this(application, androidStore(application))
+
+    private val context: Application
+        get() = getApplication()
+
+    private val credentials = CredentialStore(context)
     var tab by mutableIntStateOf(0)
-    val stacks=List(4) { mutableStateListOf<Destination>() }
-    val stack get() = stacks[tab]
-    var modal by mutableStateOf<Destination?>(null)
-    var saveRequest: ((String)->Unit)?=null
-    var loadRequest: (()->Unit)?=null
-    var alertRequest: (()->Unit)?=null
-    var pendingFile: String?=null
-    var pendingAlerts=emptyList<Reminder>()
-    val session=LedgerSession(this,store)
+    val stacks = List(4) { mutableStateListOf<Destination>() }
+    val stack
+        get() = stacks[tab]
 
-    override fun onCleared() { session.close() }
+    var modal by mutableStateOf<Destination?>(null)
+    var saveRequest: ((String) -> Unit)? = null
+    var loadRequest: (() -> Unit)? = null
+    var alertRequest: (() -> Unit)? = null
+    var pendingFile: String? = null
+    var pendingAlerts = emptyList<Reminder>()
+    val session = LedgerSession(this, store)
+
+    override fun onCleared() {
+        session.close()
+    }
+
     override fun open(route: String, title: String, modal: Boolean) {
-        val page=Destination(route,title)
-        if (this.modal!=null) return
-        if (modal) this.modal=page else if (stack.lastOrNull()!=page) stack.add(page)
+        val page = Destination(route, title)
+        if (this.modal != null) return
+        if (modal) this.modal = page else if (stack.lastOrNull() != page) stack.add(page)
     }
+
     override fun close() {
-        if (modal!=null) modal=null else if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
+        if (modal != null) modal = null else if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
     }
+
     override fun select(tab: Int) {
         if (tab !in stacks.indices) return
-        this.tab=tab
+        this.tab = tab
         stacks[tab].clear()
     }
+
     override fun theme(value: String) = Unit
-    private val oldPreferences get() = context.getSharedPreferences("notion_settings",Context.MODE_PRIVATE)
-    override fun previousDatabase() = oldPreferences.getString("NOTION_DATABASE_ID",null)
-        ?.takeIf { it.isNotBlank() && oldPreferences.contains("NOTION_API_KEY") }
-    override fun secret(slot: String): String? = if (slot=="v1") oldPreferences.getString("NOTION_API_KEY",null) else credentials.get(slot)
-    override fun saveSecret(slot: String,value: String): Boolean = credentials.save(slot,value)
+
+    private val oldPreferences
+        get() = context.getSharedPreferences("notion_settings", Context.MODE_PRIVATE)
+
+    override fun previousDatabase() =
+        oldPreferences.getString("NOTION_DATABASE_ID", null)?.takeIf {
+            it.isNotBlank() && oldPreferences.contains("NOTION_API_KEY")
+        }
+
+    override fun secret(slot: String): String? =
+        if (slot == "v1") oldPreferences.getString("NOTION_API_KEY", null)
+        else credentials.get(slot)
+
+    override fun saveSecret(slot: String, value: String): Boolean = credentials.save(slot, value)
 
     // Clear v1 only after secure storage and the database transaction have both succeeded.
     override fun finishLegacyMigration(token: String) {
-        if (token.isNotEmpty() && token==oldPreferences.getString("NOTION_API_KEY",null)) {
-            oldPreferences.edit(commit=true) { remove("NOTION_API_KEY") }
+        if (token.isNotEmpty() && token == oldPreferences.getString("NOTION_API_KEY", null)) {
+            oldPreferences.edit(commit = true) { remove("NOTION_API_KEY") }
         }
     }
+
     override fun saveBackup(contents: String) {
-        pendingFile=contents
+        pendingFile = contents
         saveRequest?.invoke("Notion-Accounting-${session.day}.json")
     }
-    override fun chooseBackup() { loadRequest?.invoke() }
-    override fun alerts(values: List<Reminder>,requestPermission: Boolean) {
-        if (values.isEmpty()) { ReminderReceiver.schedule(context,values);return }
-        if (Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
-            if (requestPermission) { pendingAlerts=values;alertRequest?.invoke() }
+
+    override fun chooseBackup() {
+        loadRequest?.invoke()
+    }
+
+    override fun alerts(values: List<Reminder>, requestPermission: Boolean) {
+        if (values.isEmpty()) {
+            ReminderReceiver.schedule(context, values)
             return
         }
-        ReminderReceiver.schedule(context,values)
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+        ) {
+            if (requestPermission) {
+                pendingAlerts = values
+                alertRequest?.invoke()
+            }
+            return
+        }
+        ReminderReceiver.schedule(context, values)
     }
 }
 
-class ReminderReceiver: BroadcastReceiver() {
-    override fun onReceive(context: Context,intent: Intent) {
-        if (intent.action==Intent.ACTION_BOOT_COMPLETED || intent.action==Intent.ACTION_TIME_CHANGED || intent.action==Intent.ACTION_TIMEZONE_CHANGED) {
-            val pending=goAsync()
+class ReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (
+            intent.action == Intent.ACTION_BOOT_COMPLETED ||
+                intent.action == Intent.ACTION_TIME_CHANGED ||
+                intent.action == Intent.ACTION_TIMEZONE_CHANGED
+        ) {
+            val pending = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
-                val db=androidStore(context)
+                val db = androidStore(context)
                 try {
-                    if (db.option("reminders")=="true") {
-                        val book=db.load()
-                        schedule(context,book.reminders(accounting.model.today(book.settings.zone)))
+                    if (db.option("reminders") == "true") {
+                        val book = db.load()
+                        schedule(
+                            context,
+                            book.reminders(accounting.model.today(book.settings.zone)),
+                        )
                     }
-                } finally { db.close();pending.finish() }
+                } finally {
+                    db.close()
+                    pending.finish()
+                }
             }
             return
         }
-        val key=intent.getStringExtra(EXTRA) ?: return
-        if (Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) return
-        val manager=context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel("receipt","到期提醒",NotificationManager.IMPORTANCE_DEFAULT))
-        val open=Intent(context,MainActivity::class.java).putExtra(EXTRA,key)
-            .setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val tap=PendingIntent.getActivity(context,key.hashCode(),open,flags)
-        val message=NotificationCompat.Builder(context,"receipt").setSmallIcon(R.drawable.ic_receipt)
-            .setContentTitle("有一笔收入待确认").setContentText("轻点核对到账情况")
-            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setAutoCancel(true).setContentIntent(tap).build()
-        manager.notify(key.hashCode(),message)
+        val key = intent.getStringExtra(EXTRA) ?: return
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED
+        )
+            return
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel("receipt", "到期提醒", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        val open =
+            Intent(context, MainActivity::class.java)
+                .putExtra(EXTRA, key)
+                .setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val tap = PendingIntent.getActivity(context, key.hashCode(), open, flags)
+        val message =
+            NotificationCompat.Builder(context, "receipt")
+                .setSmallIcon(R.drawable.ic_receipt)
+                .setContentTitle("有一笔收入待确认")
+                .setContentText("轻点核对到账情况")
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setAutoCancel(true)
+                .setContentIntent(tap)
+                .build()
+        manager.notify(key.hashCode(), message)
     }
+
     companion object {
-        const val EXTRA="due"
-        private const val flags=PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        fun schedule(context: Context,values: List<Reminder>) {
-            val alarms=context.getSystemService(AlarmManager::class.java)
-            val pref=context.getSharedPreferences("alarms",Context.MODE_PRIVATE)
-            val previous=pref.getInt("count",0)
-            for (i in 0 until maxOf(previous,values.size)) {
-                val item=values.getOrNull(i)
-                val alarm=Intent(context,ReminderReceiver::class.java).setData("ledger-reminder://local/$i".toUri())
-                    .putExtra(EXTRA,item?.key)
-                val pending=PendingIntent.getBroadcast(context,i,alarm,flags)
-                if (item==null) alarms.cancel(pending)
-                else alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,item.epochSeconds*1000,pending)
+        const val EXTRA = "due"
+        private const val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+        fun schedule(context: Context, values: List<Reminder>) {
+            val alarms = context.getSystemService(AlarmManager::class.java)
+            val pref = context.getSharedPreferences("alarms", Context.MODE_PRIVATE)
+            val previous = pref.getInt("count", 0)
+            for (i in 0 until maxOf(previous, values.size)) {
+                val item = values.getOrNull(i)
+                val alarm =
+                    Intent(context, ReminderReceiver::class.java)
+                        .setData("ledger-reminder://local/$i".toUri())
+                        .putExtra(EXTRA, item?.key)
+                val pending = PendingIntent.getBroadcast(context, i, alarm, flags)
+                if (item == null) alarms.cancel(pending)
+                else
+                    alarms.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        item.epochSeconds * 1000,
+                        pending,
+                    )
             }
-            pref.edit { putInt("count",values.size) }
+            pref.edit { putInt("count", values.size) }
         }
     }
 }

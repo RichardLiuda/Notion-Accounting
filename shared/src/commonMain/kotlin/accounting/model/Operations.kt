@@ -2,12 +2,26 @@ package accounting.model
 
 import kotlinx.datetime.*
 
-/** A full payment uses an id stable across offline devices. An additional installment gets its own id. */
+/**
+ * A full payment uses an id stable across offline devices. An additional installment gets its own
+ * id.
+ */
 fun Book.receive(
-    target: Occurrence, amount: Long, applied: Long, destination: String, date: LocalDate,
-    quote: Quote?, closeRemainder: Boolean, link: Entry? = null,
+    target: Occurrence,
+    amount: Long,
+    applied: Long,
+    destination: String,
+    date: LocalDate,
+    quote: Quote?,
+    closeRemainder: Boolean,
+    link: Entry? = null,
 ): Book {
-    require(receiptConflicts.values.none { it.first().occurrence == target.key } && documents.values.none { (it.remote?.item as? Entry)?.occurrence == target.key }) { "该期有待核对的收入" }
+    require(
+        receiptConflicts.values.none { it.first().occurrence == target.key } &&
+            documents.values.none { (it.remote?.item as? Entry)?.occurrence == target.key }
+    ) {
+        "该期有待核对的收入"
+    }
     val current = occurrences(target.expected).firstOrNull { it.key == target.key }
     require(current != null && !current.completed && current == target) { "该期状态已变化，请重新核对" }
     val plan = current.plan
@@ -16,25 +30,50 @@ fun Book.receive(
     require(paidInPlanCurrency > 0 && amount > 0) { "请填写有效的实收与抵扣金额" }
     val settled = paidInPlanCurrency >= current.remaining || closeRemainder
     val original = link?.let {
-        require(it.direction == Direction.INCOME && it.occurrence == null && !it.pending &&
-            it.account == destination && it.minor == amount && documents[it.id]?.effective == it) { "该笔收入已被关联或有改动" }
+        require(
+            it.direction == Direction.INCOME &&
+                it.occurrence == null &&
+                !it.pending &&
+                it.account == destination &&
+                it.minor == amount &&
+                documents[it.id]?.effective == it
+        ) {
+            "该笔收入已被关联或有改动"
+        }
         it
     }
     // Two offline devices confirming the same installment must compare their amounts.
     // Never reuse an id belonging to a previously unlinked, still posted income.
     val stem = "receipt:${target.key}"
-    val installment = generateSequence(0) { it + 1 }.map { if (it == 0) stem else "$stem#$it" }
-        .first { documents[it]?.let { doc -> doc.current.removed && doc.remote == null } != false }
+    val installment =
+        generateSequence(0) { it + 1 }
+            .map { if (it == 0) stem else "$stem#$it" }
+            .first {
+                documents[it]?.let { doc -> doc.current.removed && doc.remote == null } != false
+            }
     val taken = current.payments.mapNotNullTo(mutableSetOf()) { it.installment }
     val position = generateSequence(0) { it + 1 }.first { it !in taken }
-    val payment = (original ?: Entry(
-        id = installment,
-        direction = Direction.INCOME, date = date, account = destination, minor = amount, category = plan.category,
-        note = plan.title, quote = quote,
-        originalCurrency = plan.currency.takeIf { it != currency },
-        originalMinor = if (currency != plan.currency) paidInPlanCurrency else 0
-    )).copy(occurrence = target.key, appliedMinor = paidInPlanCurrency, installment = position)
-    return if (settled && paidInPlanCurrency < current.remaining) edit(payment, Decision(target.key, Resolution.SETTLE))
+    val payment =
+        (original
+                ?: Entry(
+                    id = installment,
+                    direction = Direction.INCOME,
+                    date = date,
+                    account = destination,
+                    minor = amount,
+                    category = plan.category,
+                    note = plan.title,
+                    quote = quote,
+                    originalCurrency = plan.currency.takeIf { it != currency },
+                    originalMinor = if (currency != plan.currency) paidInPlanCurrency else 0,
+                ))
+            .copy(
+                occurrence = target.key,
+                appliedMinor = paidInPlanCurrency,
+                installment = position,
+            )
+    return if (settled && paidInPlanCurrency < current.remaining)
+        edit(payment, Decision(target.key, Resolution.SETTLE))
     else edit(payment, remove = setOf("decision:${target.key}"))
 }
 
@@ -44,34 +83,56 @@ fun Book.resolveInstallments(key: String, keep: String?): Book {
         require(group.any { it.id == keep }) { "未找到选中的收入" }
         return edit(remove = group.filterNot { it.id == keep }.mapTo(mutableSetOf()) { it.id })
     }
-    val high = items.filterIsInstance<Entry>().filter { it.occurrence == group.first().occurrence }
-        .maxOf { it.installment ?: 0 }
-    val separate = group.sortedBy { it.id }.drop(1).mapIndexed { index, e -> e.copy(installment = high + index + 1) }
+    val high =
+        items
+            .filterIsInstance<Entry>()
+            .filter { it.occurrence == group.first().occurrence }
+            .maxOf { it.installment ?: 0 }
+    val separate =
+        group
+            .sortedBy { it.id }
+            .drop(1)
+            .mapIndexed { index, e -> e.copy(installment = high + index + 1) }
     return edit(*separate.toTypedArray())
 }
 
 fun Book.unlink(payment: Entry): Book {
     require(payment.occurrence != null)
-    return edit(payment.copy(occurrence = null, appliedMinor = 0, installment = null), remove = setOf("decision:${payment.occurrence}"))
+    return edit(
+        payment.copy(occurrence = null, appliedMinor = 0, installment = null),
+        remove = setOf("decision:${payment.occurrence}"),
+    )
 }
 
-fun Book.delete(entry: Entry) = edit(remove = setOfNotNull(entry.id, entry.occurrence?.let { "decision:$it" }))
+fun Book.delete(entry: Entry) =
+    edit(remove = setOfNotNull(entry.id, entry.occurrence?.let { "decision:$it" }))
 
 /** Trashed receipts still refer to the original dates and currency when restored. */
 fun Book.lastProcessed(plan: Plan): LocalDate? {
-    val slots = documents.values.mapNotNull { (it.current.item as? Entry)?.occurrence } + decisions.keys
-    return slots.filter { it.substringBeforeLast('@') == plan.id }
-        .mapNotNull { runCatching { LocalDate.parse(it.substringAfterLast('@')) }.getOrNull() }.maxOrNull()
+    val slots =
+        documents.values.mapNotNull { (it.current.item as? Entry)?.occurrence } + decisions.keys
+    return slots
+        .filter { it.substringBeforeLast('@') == plan.id }
+        .mapNotNull { runCatching { LocalDate.parse(it.substringAfterLast('@')) }.getOrNull() }
+        .maxOrNull()
 }
 
-/** When historical installments exist, changing future terms creates a new schedule, preserving previous dates. */
+/**
+ * When historical installments exist, changing future terms creates a new schedule, preserving
+ * previous dates.
+ */
 fun Book.revise(old: Plan, updated: Plan, from: LocalDate): Book {
     val last = lastProcessed(old) ?: return edit(updated)
     require(from > last && from > old.start) { "请从 $last 之后开始，保留已有到账或处理记录" }
     return edit(old.copy(end = from.shift(-1)), updated.copy(id = newId(), start = from))
 }
 
-fun Book.importLegacy(rows: List<Legacy>, pocket: Account, type: Direction, dateOverride: LocalDate? = null): Book {
+fun Book.importLegacy(
+    rows: List<Legacy>,
+    pocket: Account,
+    type: Direction,
+    dateOverride: LocalDate? = null,
+): Book {
     require(type == Direction.EXPENSE || type == Direction.INCOME)
     val pending = legacy.associateBy { it.page }
     require(rows.distinctBy { it.page }.size == rows.size) { "选中的旧账中有重复页面" }
@@ -81,10 +142,16 @@ fun Book.importLegacy(rows: List<Legacy>, pocket: Account, type: Direction, date
         require(amount != null && amount > 0) { "请核对原金额与账户币种" }
         val date = dateOverride ?: requireNotNull(raw.day) { "请选择发生日期" }
         Entry(
-            id = "import:${raw.page}", direction = type, date = date, account = pocket.id,
-            minor = amount, category = raw.tag.ifBlank { "其他" },
-            note = raw.description.ifBlank { raw.title }, legacyPage = raw.page, legacyRevision = raw.edited,
-            quote = quote(pocket.currency, date)?.takeIf { it.date == date }
+            id = "import:${raw.page}",
+            direction = type,
+            date = date,
+            account = pocket.id,
+            minor = amount,
+            category = raw.tag.ifBlank { "其他" },
+            note = raw.description.ifBlank { raw.title },
+            legacyPage = raw.page,
+            legacyRevision = raw.edited,
+            quote = quote(pocket.currency, date)?.takeIf { it.date == date },
         )
     }
     return edit(*changes.toTypedArray())
@@ -101,8 +168,12 @@ fun Book.addPrices(prices: List<Rate>): Book {
                 selected[account(e.account).currency to e.date]?.let { e.copy(quote = it.quote) }
             e.transfer -> {
                 fun price(id: String?) = id?.let { selected[account(it).currency to e.date]?.quote }
-                e.copy(sentQuote=e.sentQuote ?: price(e.account),receivedQuote=e.receivedQuote ?: price(e.destination),
-                    feeQuote=e.feeQuote ?: price(e.feeAccount)).takeIf { it!=e }
+                e.copy(
+                        sentQuote = e.sentQuote ?: price(e.account),
+                        receivedQuote = e.receivedQuote ?: price(e.destination),
+                        feeQuote = e.feeQuote ?: price(e.feeAccount),
+                    )
+                    .takeIf { it != e }
             }
             else -> null
         }
@@ -118,16 +189,47 @@ fun exampleBook(day: LocalDate): Book {
     val sample = Book.new(s, card)
     fun past(n: Int) = maxOf(start, day.shift(-n))
     fun entry(n: Int, minor: Long, category: String, note: String) =
-        Entry(direction = Direction.EXPENSE, date = past(n), account = card.id, minor = minor, category = category, note = note)
+        Entry(
+            direction = Direction.EXPENSE,
+            date = past(n),
+            account = card.id,
+            minor = minor,
+            category = category,
+            note = note,
+        )
     return sample.edit(
         dollar,
-        Entry(direction = Direction.INCOME, date = start, account = card.id, minor = 1280000, category = "工资", note = "月薪"),
-        Entry(direction = Direction.INCOME, date = past(1), account = dollar.id, minor = 25000, category = "兼职",
-            note = "设计稿尾款", quote = Quote(720000000, past(1))),
-        entry(0, 2850, "吃饭", "街角咖啡"), entry(0, 600, "交通", "地铁"),
-        entry(1, 16800, "学习", "书店"), entry(2, 268000, "住房", "房租"),
-        entry(3, 8630, "日用", "超市"), entry(4, 5990, "娱乐", "展览门票"),
-        Plan(title = "每月工资", start = day, frequency = Frequency.MONTHLY, minor = 1280000, currency = "CNY", account = card.id),
-        Rate("USD", "CNY", Quote(720000000, day, "示例"))
+        Entry(
+            direction = Direction.INCOME,
+            date = start,
+            account = card.id,
+            minor = 1280000,
+            category = "工资",
+            note = "月薪",
+        ),
+        Entry(
+            direction = Direction.INCOME,
+            date = past(1),
+            account = dollar.id,
+            minor = 25000,
+            category = "兼职",
+            note = "设计稿尾款",
+            quote = Quote(720000000, past(1)),
+        ),
+        entry(0, 2850, "吃饭", "街角咖啡"),
+        entry(0, 600, "交通", "地铁"),
+        entry(1, 16800, "学习", "书店"),
+        entry(2, 268000, "住房", "房租"),
+        entry(3, 8630, "日用", "超市"),
+        entry(4, 5990, "娱乐", "展览门票"),
+        Plan(
+            title = "每月工资",
+            start = day,
+            frequency = Frequency.MONTHLY,
+            minor = 1280000,
+            currency = "CNY",
+            account = card.id,
+        ),
+        Rate("USD", "CNY", Quote(720000000, day, "示例")),
     )
 }

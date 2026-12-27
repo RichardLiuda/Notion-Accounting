@@ -8,7 +8,8 @@ final class LedgerTests: XCTestCase {
         app.launchEnvironment["UI_TEST_ACCOUNTING_DB"] = UUID().uuidString
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         if name.contains("testAndroidBackup") {
-            let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "AndroidSample", withExtension: "json"))
+            let url = try XCTUnwrap(
+                Bundle(for: Self.self).url(forResource: "AndroidSample", withExtension: "json"))
             app.launchEnvironment["UI_TEST_ARCHIVE"] = try String(contentsOf: url, encoding: .utf8)
         }
         app.launch()
@@ -18,7 +19,9 @@ final class LedgerTests: XCTestCase {
     }
 
     private func item(_ text: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR identifier == %@", text, text)).firstMatch
+        app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@ OR identifier == %@", text, text)
+        ).firstMatch
     }
 
     private func tap(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
