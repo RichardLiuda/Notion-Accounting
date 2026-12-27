@@ -209,8 +209,7 @@ fun ConnectSheet(mode: String) {
     fun enable() {
         s.network("正在保存连接") {
             if (history!=null) {
-                require(s.host.saveSecret("legacy",token.trim())) { "无法安全保存令牌" }
-                s.includeLegacy(history)
+                s.includeLegacy(history, token.trim())
                 s.notifyUser("已只读接入，旧账待核对")
             } else {
                 s.connect(requireNotNull(target),token,replaces)

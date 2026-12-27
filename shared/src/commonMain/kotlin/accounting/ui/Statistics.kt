@@ -155,7 +155,7 @@ private fun Trend(span: Span,rows: List<Entry>,income: Boolean) {
     }
     if (steps>1 && !s.mask) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val width=(maxWidth.value / steps).coerceIn(12f,52f)
+            val width=(maxWidth.value / steps).coerceIn(7f,52f)
             val scroll=rememberScrollState()
             Row(Modifier.fillMaxWidth().horizontalScroll(scroll).height(105.dp),
                 horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.Bottom) {

@@ -45,7 +45,7 @@ fun SettingsPage() {
             if (!s.demo) {
                 Section("本地备份")
                 Panel {
-                    Line("导出账本",detail="JSON 文件，包含流水、计划、汇率和旧账映射",icon=Symbol.Folder) { s.exportBackup() }
+                    Line("导出账本",detail="明文 JSON，含账目和计划，请妥善保存",icon=Symbol.Folder) { s.exportBackup() }
                     Rule(58)
                     Line("从文件恢复",detail="先预览账本与笔数",icon=Symbol.Return,accent=palette.green) { s.host.chooseBackup() }
                     if (s.rollbackAvailable) {
@@ -72,13 +72,13 @@ fun BookSheet() {
     val b=s.current
     val original=remember { b.settings }
     val f=form("config") { mapOf("base" to original.base,"zone" to original.zone,"monday" to original.weekStartsMonday.toString()) }
-    var calculation by remember { mutableStateOf<Repricing?>(null) }
+    var calculation by remember { mutableStateOf<Pair<Book,Repricing>?>(null) }
     val zones=remember { (listOf(TimeZone.currentSystemDefault().id,"Asia/Shanghai","Asia/Hong_Kong","UTC")+TimeZone.availableZoneIds.sorted()).distinct().options() }
-    val converting=b.entries.isNotEmpty() && f["base"]!=original.base
+    val converting=b.hasEntryHistory && f["base"]!=original.base
     Editor("账本设置",f,action=if (converting) "预览" else "保存",commit={
         val next=original.copy(base=f["base"],zone=f["zone"],weekStartsMonday=f.flag("monday"))
         if (converting) {
-            calculation=b.reprice(next.base)
+            calculation=b to b.reprice(next.base)
         } else s.save(after={f.discard()}) { book ->
             require(book.settings==original) { "账本设置有改动，请重新打开" }
             val seed=book.accounts.singleOrNull()?.takeIf { it.name=="现金" && it.opening==0L && book.isBlank() && it.currency==original.base }
@@ -92,20 +92,20 @@ fun BookSheet() {
             Rule()
             SwitchLine("每周从周一开始",f.flag("monday"),"关闭后每周从周日开始") { f["monday"]=it.toString() }
         }
-        Hint(if (b.entries.isEmpty()) "设置首笔交易前使用的汇总币种。" else "更换本位币会先预览，再按原币金额与历史汇率另存一份独立账本，原账本保留在本机回退副本中。")
-        if (converting) Hint("新账本需重新绑定空模板，不会把新旧币种混写到原 Notion 库。")
+        Hint(if (s.demo) "示例账本的调整仅在本次体验期间生效。" else if (!b.hasEntryHistory) "设置首笔交易前使用的汇总币种。" else "更换本位币会先预览，再按原币金额与历史汇率另存一份独立账本，原账本保留在本机回退副本中。")
+        if (converting && !s.demo) Hint("新账本需重新绑定空模板，不会把新旧币种混写到原 Notion 库。")
     }
-    calculation?.let { price ->
+    calculation?.let { (before,price) ->
         fun Totals.label(code: String) = if (s.mask) "金额已隐藏 · 待折算 $missing 笔" else
             "收入 ${Money.text(income,code)}，支出 ${Money.text(expense,code)}，待折算 $missing 笔"
         Confirm("切换到 ${price.book.settings.base} 新账本？",
-            "原账 ${original.base} · ${price.before.label(original.base)}\n新账 ${price.book.settings.base} · ${price.after.label(price.book.settings.base)}\n原币和账户余额不变。将断开现有连接，并替换上一次回退副本。",
+            "原账 ${original.base} · ${price.before.label(original.base)}\n新账 ${price.book.settings.base} · ${price.after.label(price.book.settings.base)}\n原币和账户余额不变。" + if (s.demo) "退出示例后自动还原。" else "将断开现有连接，并替换上一次回退副本。",
             "创建并切换",cancel={calculation=null}) {
             calculation=null
-            s.network("正在另存账本") {
-                require(s.current===b) { "账本已更新，请重新预览" }
-                val adjusted=price.book.edit(price.book.settings.copy(zone=f["zone"],weekStartsMonday=f.flag("monday")))
-                s.replaceBook(adjusted)
+            val adjusted=price.book.edit(price.book.settings.copy(zone=f["zone"],weekStartsMonday=f.flag("monday")))
+            if (s.demo) s.save(after={ f.discard() }) { adjusted }
+            else s.network("正在另存账本") {
+                s.replaceBook(adjusted, expected=before)
                 f.discard()
                 s.host.close()
                 s.notifyUser("已切换本位币，可在设置中恢复原账本")

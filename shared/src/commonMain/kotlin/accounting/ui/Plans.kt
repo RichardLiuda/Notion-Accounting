@@ -99,13 +99,13 @@ fun PlanEditor(id: String) {
     val b=s.current
     val old=remember(id) { b.plans.find { it.id==id } }
     val settings=b.settings
-    val hasHistory=old!=null && (b.entries.any { it.occurrence?.substringBeforeLast('@')==id } ||
-        b.decisions.keys.any { it.substringBeforeLast('@')==id })
+    val last=old?.let { b.lastProcessed(it) }
+    val hasHistory=last!=null
     val f=form("plan/$id") {
         val start=if (old==null) s.day else if (!hasHistory) old.start else {
             old.dates(s.day.monthShift(36)).firstOrNull { day ->
-                day>=s.day && b.occurrence(Occurrence.key(old,day))?.let { it.payments.isEmpty() && it.decision==null }==true
-            } ?: s.day
+                day>=s.day && day>requireNotNull(last)
+            } ?: maxOf(s.day,requireNotNull(last).shift(1))
         }
         mapOf("name" to (old?.title ?: "每月工资"),"account" to (old?.account ?: b.activeAccounts.first().id),
             "code" to (old?.currency ?: b.activeAccounts.first().currency),"amount" to old?.minor?.amount(old.currency).orEmpty(),

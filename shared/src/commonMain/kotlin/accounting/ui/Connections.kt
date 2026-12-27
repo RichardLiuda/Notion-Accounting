@@ -31,17 +31,10 @@ internal fun LedgerSession.network(title: String, silent: Boolean = false, actio
 
 internal fun LedgerSession.client(token: String) = Notion(http,token.trim()) { progress = it }
 
-internal suspend fun LedgerSession.includeLegacy(preview: LegacyPreview) {
-    val link = preview.link
-    store.setOption("legacy",format.encodeToString(link))
-    legacyLink = link
-    apply { b -> b.edit(*preview.rows.toTypedArray()) }
-}
-
 internal suspend fun LedgerSession.connect(snapshot: Snapshot, token: String, replace: Boolean) {
-    val (b,link) = snapshot.join(current,replace)
-    require(host.saveSecret("ledger",token.trim())) { "系统无法安全保存令牌，本机可继续使用" }
-    replaceBook(b,link)
+    val before = current
+    val (b,link) = withContext(Dispatchers.Default) { snapshot.join(before,replace) }
+    replaceBook(b,link,expected=before,token=token.trim())
     enqueueSync()
 }
 

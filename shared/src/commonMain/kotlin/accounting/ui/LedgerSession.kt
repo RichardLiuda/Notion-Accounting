@@ -10,6 +10,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.*
 import kotlinx.serialization.encodeToString
 
+private const val MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+
 @Stable
 class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStorage {
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -71,7 +73,7 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
                 appearance = Appearance.entries.find { it.name == savedAppearance } ?: Appearance.SYSTEM
                 mask = store.option("mask") == "true"
                 reminders = store.option("reminders") == "true"
-                rollbackAvailable = !store.option("rollback").isNullOrEmpty()
+                rollbackAvailable = store.hasRollback()
                 persisted = b
                 host.theme(appearance.name)
                 resetFilters()
@@ -196,15 +198,47 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         }
     }
 
-    internal suspend fun replaceBook(next: Book, link: Connection? = null) = lock.withLock {
-        require(!demo)
+    // The OS credential store is separate from Room. Never leave a new credential
+    // paired with old rows if the database transaction fails.
+    private suspend fun withCredential(slot: String, token: String, commit: suspend () -> Unit) {
+        val before = host.secret(slot).orEmpty()
+        require(token.isNotBlank() && host.saveSecret(slot,token)) { "系统无法安全保存令牌，本机可继续使用" }
+        try { commit() }
+        catch (failure: Throwable) {
+            host.saveSecret(slot,before)
+            throw failure
+        }
+    }
+
+    internal suspend fun includeLegacy(preview: LegacyPreview,token: String) = lock.withLock {
+        require(!demo && legacyLink==null) { "请先断开原旧库连接" }
+        val old = current
+        val next = withContext(Dispatchers.Default) { old.edit(*preview.rows.toTypedArray()) }
+        val option = Preference("legacy",format.encodeToString(preview.link))
+        withContext(NonCancellable) {
+            withCredential("legacy",token) {
+                withContext(Dispatchers.Default) { store.write(old,next,options=listOf(option)) }
+            }
+            persisted = next
+            legacyLink = preview.link
+            host.finishLegacyMigration(token)
+        }
+    }
+
+    internal suspend fun replaceBook(next: Book, link: Connection? = null, expected: Book = current, token: String? = null) = lock.withLock {
+        require(!demo && expected === current) { "账本已更新，请重新预览" }
         val old = current
         val same = old.settings.bookId == next.settings.bookId && link != null
-        val options = buildList {
-            if (!same) add(Preference("rollback",format.encodeToString(old.archive())))
-            if (link != null) add(Preference("connection",format.encodeToString(link)))
+        val options = withContext(Dispatchers.Default) {
+            buildList {
+                if (!same) add(Preference("rollback",format.encodeToString(old.archive())))
+                if (link != null) add(Preference("connection",format.encodeToString(link)))
+            }
         }
-        withContext(Dispatchers.Default) { store.write(null,next,unbind = !same,options = options) }
+        suspend fun write() = withContext(Dispatchers.Default) { store.write(null,next,unbind = !same,options = options) }
+        withContext(NonCancellable) {
+            if (link == null) write() else withCredential("ledger",requireNotNull(token)) { write() }
+        }
         if (!same) {
             rollbackAvailable = true
             legacyLink = null
@@ -222,17 +256,23 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         if (demo) return
         val snapshot = current.archive()
         scope.launch {
-            val text = withContext(Dispatchers.Default) { format.encodeToString(snapshot) }
-            host.saveBackup(text)
+            try {
+                val text = withContext(Dispatchers.Default) {
+                    format.encodeToString(snapshot).also { require(it.encodeToByteArray().size <= MAX_ARCHIVE_BYTES) }
+                }
+                host.saveBackup(text)
+            } catch (e: CancellationException) { throw e }
+            catch (_: IllegalArgumentException) { notifyUser("账本超过 64 MB，未生成无法恢复的备份") }
+            catch (_: Exception) { notifyUser("未能导出备份，请检查可用空间") }
         }
     }
 
-    fun readBackup(contents: String) {
+    fun readBackup(contents: String, fromDisk: Boolean = true) {
         if (demo || busy) return
         scope.launch {
             try {
                 preview = withContext(Dispatchers.Default) {
-                    require(contents.length <= 64*1024*1024)
+                    if (fromDisk) require(contents.length <= MAX_ARCHIVE_BYTES && contents.encodeToByteArray().size <= MAX_ARCHIVE_BYTES)
                     Book.from(format.decodeFromString<Archive>(contents))
                 }
                 host.open("restore","恢复预览",true)
@@ -240,7 +280,13 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         }
     }
 
-    fun previous() { scope.launch { store.option("rollback")?.let { readBackup(it) } } }
+    fun previous() {
+        scope.launch {
+            try { store.option("rollback")?.let { readBackup(it, fromDisk=false) } }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { notifyUser("无法读取上次账本，本机数据未更改") }
+        }
+    }
     fun restore() {
         val archive = preview ?: return
         network("正在恢复本地账本") {

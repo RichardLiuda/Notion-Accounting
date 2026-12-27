@@ -90,6 +90,30 @@ class WorkflowTest {
         assertFails { paid.revise(plan,plan.copy(minor=1700),date) }
     }
 
+    @Test fun changingAScheduleDoesNotInvalidateTrashedReceipts() {
+        val b=base.edit(plan)
+        val paid=b.receive(b.occurrences(date).single(),1000,1000,yen.id,date,null,false)
+        val original=paid.entries.single()
+        val trashed=paid.delete(original)
+        assertEquals(date,trashed.lastProcessed(plan))
+        val changed=trashed.revise(plan,plan.copy(minor=1700),date.monthShift(1))
+        val restored=changed.restore(original.id)
+        assertEquals(1000L,restored.balance(yen.id))
+        assertEquals(listOf(0L,1700L),restored.occurrences(date.monthShift(1)).map { it.remaining })
+    }
+
+    @Test fun trashCannotChangeCurrencyOnRestore() {
+        val income=Entry(direction=Direction.INCOME,date=date,account=china.id,minor=10000,category="工资")
+        val trashed=base.edit(income).edit(remove=setOf(income.id))
+        assertTrue(trashed.hasEntryHistory)
+        assertFails { trashed.edit(china.copy(currency="JPY")) }
+        assertFails { trashed.edit(trashed.settings.copy(base="USD")) }
+        val recovered=trashed.reprice("USD").book.restore(income.id)
+        assertEquals(10000L,recovered.balance(china.id))
+        assertEquals("CNY",recovered.account(china.id).currency)
+        assertEquals(1,recovered.totals(recovered.entries).missing)
+    }
+
     @Test fun manualReceiptCanOnlyLinkOnceAndPricesStayFrozen() {
         val entry=Entry(direction=Direction.INCOME,date=date,account=yen.id,minor=1000,category="奖金")
         val b=base.edit(entry,plan)

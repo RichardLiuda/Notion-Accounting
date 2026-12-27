@@ -41,7 +41,17 @@ internal val schema = linkedMapOf(
     "记录ID" to "rich_text", "账本数据" to "rich_text",
 )
 internal fun template() = buildJsonObject {
-    schema.forEach { (key, type) -> put(key, obj(type to if (type == "number") obj("format" to "number") else obj())) }
+    // The empty database already needs these options when its filtered views are created.
+    val labels = linkedMapOf("收入" to "green", "支出" to "red", "转账" to "blue", "退款" to "orange",
+        "账户" to "purple", "计划" to "yellow", "期次" to "pink", "汇率" to "brown", "账本" to "gray")
+    schema.forEach { (key, type) ->
+        val options = when (type) {
+            "number" -> obj("format" to "number")
+            "select" -> obj("options" to JsonArray(labels.map { (name,color) -> obj("name" to name,"color" to color) }))
+            else -> obj()
+        }
+        put(key, obj(type to options))
+    }
     put("本月",obj("formula" to obj("expression" to """formatDate(prop("日期"), "YYYY-MM") == formatDate(now(), "YYYY-MM")""")))
 }
 

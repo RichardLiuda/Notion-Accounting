@@ -13,6 +13,7 @@ interface MobileHost {
     fun previousDatabase(): String?
     fun secret(slot: String): String?
     fun saveSecret(slot: String, value: String): Boolean
+    fun finishLegacyMigration(token: String)
     fun saveBackup(contents: String)
     fun chooseBackup()
     fun alerts(values: List<Reminder>, requestPermission: Boolean)

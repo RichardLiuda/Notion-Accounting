@@ -57,13 +57,16 @@ fun Book.unlink(payment: Entry): Book {
 
 fun Book.delete(entry: Entry) = edit(remove = setOfNotNull(entry.id, entry.occurrence?.let { "decision:$it" }))
 
+/** Trashed receipts still refer to the original dates and currency when restored. */
+fun Book.lastProcessed(plan: Plan): LocalDate? {
+    val slots = documents.values.mapNotNull { (it.current.item as? Entry)?.occurrence } + decisions.keys
+    return slots.filter { it.substringBeforeLast('@') == plan.id }
+        .mapNotNull { runCatching { LocalDate.parse(it.substringAfterLast('@')) }.getOrNull() }.maxOrNull()
+}
+
 /** When historical installments exist, changing future terms creates a new schedule, preserving previous dates. */
 fun Book.revise(old: Plan, updated: Plan, from: LocalDate): Book {
-    val hasHistory = entries.any { it.occurrence?.substringBeforeLast('@') == old.id } ||
-        decisions.keys.any { it.substringBeforeLast('@') == old.id }
-    if (!hasHistory) return edit(updated)
-    val last = (entries.mapNotNull { it.occurrence } + decisions.keys)
-        .filter { it.substringBeforeLast('@') == old.id }.maxOf { LocalDate.parse(it.substringAfterLast('@')) }
+    val last = lastProcessed(old) ?: return edit(updated)
     require(from > last && from > old.start) { "请从 $last 之后开始，保留已有到账或处理记录" }
     return edit(old.copy(end = from.shift(-1)), updated.copy(id = newId(), start = from))
 }

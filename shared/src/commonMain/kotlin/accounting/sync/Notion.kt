@@ -13,7 +13,9 @@ import kotlinx.serialization.json.*
 import kotlin.time.Instant
 import kotlin.random.Random
 
-fun networkClient() = HttpClient {
+internal expect fun networkClient(): HttpClient
+
+internal fun HttpClientConfig<*>.ledgerDefaults() {
     expectSuccess = false
     followRedirects = false
     install(HttpTimeout) { requestTimeoutMillis = 30_000; connectTimeoutMillis = 12_000 }

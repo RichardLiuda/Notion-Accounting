@@ -66,7 +66,7 @@ fun AccountSheet(id: String) {
     val s=app
     val b=s.current
     val old=remember(id) { b.accounts.find { it.id==id } }
-    val locked=old!=null && (b.entries.any { it.involves(id) } || b.plans.any { it.account==id })
+    val locked=old!=null && b.currencyLocked(old.id)
     val f=form("account/$id") {
         mapOf("name" to old?.name.orEmpty(), "currency" to (old?.currency ?: b.settings.base),
             "opening" to old?.opening?.amount(old.currency).orEmpty(), "since" to old?.since?.toString().orEmpty(),

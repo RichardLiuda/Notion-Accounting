@@ -102,6 +102,8 @@ class MainActivity: ComponentActivity() {
     }
 }
 
+private data class StackFrame(val page: Destination,val depth: Int,val tab: Int)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AndroidNavigation(vm: MobileModel) {
@@ -125,6 +127,7 @@ internal fun AndroidNavigation(vm: MobileModel) {
     val capture=rememberGraphicsLayer()
     var position by remember { mutableStateOf(Offset.Zero) }
     var gesture by remember { mutableStateOf(false) }
+    var gestureDestination by remember { mutableStateOf<Destination?>(null) }
     PredictiveBackHandler(enabled=active==null && (vm.stack.isNotEmpty() || vm.tab!=0)) { events ->
         try {
             events.collect { event ->
@@ -133,7 +136,10 @@ internal fun AndroidNavigation(vm: MobileModel) {
                     transition.snapTo(event.progress)
                 }
             }
-            if (gesture) transition.animateTo(1f,tween(120))
+            if (gesture) {
+                transition.animateTo(1f,tween(120))
+                gestureDestination=previous
+            }
             if (vm.stack.isEmpty()) vm.tab=0 else vm.close()
         } catch (_: CancellationException) {
             withContext(NonCancellable) { transition.animateTo(0f,tween(135)) }
@@ -175,7 +181,25 @@ internal fun AndroidNavigation(vm: MobileModel) {
                 alpha=.55f+.45f*transition.value
             }) { layers.SaveableStateProvider(previous.route) { ClientScreen(previous) } }
             Box(Modifier.graphicsLayer { translationX=size.width*transition.value }) {
-                layers.SaveableStateProvider(page.route) { ClientScreen(page) }
+                AnimatedContent(
+                    targetState=StackFrame(page,vm.stack.size,vm.tab),
+                    contentKey={ it.page.route },
+                    transitionSpec={
+                        when {
+                            reduced || initialState.tab!=targetState.tab || gestureDestination==targetState.page ->
+                                EnterTransition.None togetherWith ExitTransition.None
+                            targetState.depth>initialState.depth ->
+                                slideInHorizontally(tween(275)) { it } togetherWith
+                                    (slideOutHorizontally(tween(275)) { -it/4 } + fadeOut(tween(275),.65f))
+                            else -> (slideInHorizontally(tween(245)) { -it/4 } + fadeIn(tween(245),.65f)) togetherWith
+                                slideOutHorizontally(tween(245)) { it }
+                        }.apply { targetContentZIndex=if (targetState.depth>initialState.depth) 1f else -1f }
+                    },
+                    label="账本导航"
+                ) { frame ->
+                    layers.SaveableStateProvider(frame.page.route) { ClientScreen(frame.page) }
+                }
+                LaunchedEffect(page) { withFrameNanos { };gestureDestination=null }
             }
         }
         if (vm.stack.isEmpty()) {

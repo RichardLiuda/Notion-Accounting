@@ -3,6 +3,8 @@ package accounting.ui
 import accounting.model.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.*
 import androidx.compose.material3.AlertDialog
@@ -183,8 +185,8 @@ fun Picker(title: String, value: String, options: List<Pair<String,String>>, opt
             if (options.size > 12) Field(query,"搜索",Modifier.fillMaxWidth().padding(horizontal=8.dp)) { query = it }
             val list = if (optional != null) listOf("" to optional) + options else options
             val filtered = list.filter { it.second.contains(query.trim(),true) }
-            Column(Modifier.heightIn(max=272.dp).verticalScroll(rememberScrollState())) {
-                for ((id,label) in filtered) {
+            LazyColumn(Modifier.heightIn(max=272.dp)) {
+                items(filtered) { (id,label) ->
                     Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clip(RoundedCornerShape(12.dp))
                         .clickable(role=Role.RadioButton) { keyboard.clearFocus(); onPick(id); open=false }
                         .semantics { selected = value == id }.padding(8.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -192,7 +194,7 @@ fun Picker(title: String, value: String, options: List<Pair<String,String>>, opt
                         if (value == id) IconLine(Symbol.Check,palette.blue,20,2.5f)
                     }
                 }
-                if (filtered.isEmpty()) Hint("没有匹配项")
+                if (filtered.isEmpty()) item { Hint("没有匹配项") }
             }
         }
     }

@@ -17,6 +17,8 @@ data class Preference(@PrimaryKey val name: String, val value: String)
 abstract class RecordDao {
     @Query("SELECT * FROM records ORDER BY id") abstract suspend fun all(): List<SavedRecord>
     @Query("SELECT value FROM preferences WHERE name = :key") abstract suspend fun read(key: String): String?
+    @Query("SELECT EXISTS(SELECT 1 FROM preferences WHERE name = 'rollback' AND length(value) > 0)")
+    abstract suspend fun hasRollback(): Boolean
     @Upsert abstract suspend fun set(row: Preference)
     @Upsert protected abstract suspend fun upsert(rows: List<SavedRecord>)
     @Query("DELETE FROM records") protected abstract suspend fun clearRecords()
@@ -62,6 +64,7 @@ class Store(private val database: LedgerDatabase) {
             .map { SavedRecord(it.id, format.encodeToString(it)) }
         dao.commit(rows, replace, unbind, options)
     }
+    suspend fun hasRollback() = dao.hasRollback()
     suspend fun option(key: String) = dao.read(key)
     suspend fun setOption(key: String, value: String) = dao.set(Preference(key, value))
     fun close() = database.close()

@@ -256,7 +256,10 @@ class SyncTest {
                 "/v1/databases" -> {
                     assertEquals(parent,body.child("parent").str("page_id"))
                     assertEquals(HttpMethod.Post,req.method)
-                    assertTrue(body.child("initial_data_source").child("properties").keys.containsAll(schema.keys))
+                    val fields=body.child("initial_data_source").child("properties")
+                    assertTrue(fields.keys.containsAll(schema.keys))
+                    val choices = fields.child("类型").child("select").array("options").map { it.jsonObject.required("name") }
+                    assertTrue(choices.containsAll(Direction.entries.map { it.label }))
                     assertFalse(raw.contains("local-fixture"))
                     creates++
                     obj("id" to db,"data_sources" to JsonArray(listOf(obj("id" to source))))

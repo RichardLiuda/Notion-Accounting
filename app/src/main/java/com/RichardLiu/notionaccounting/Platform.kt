@@ -88,13 +88,13 @@ internal open class MobileModel(application: Application, store: Store): Android
     override fun previousDatabase() = oldPreferences.getString("NOTION_DATABASE_ID",null)
         ?.takeIf { it.isNotBlank() && oldPreferences.contains("NOTION_API_KEY") }
     override fun secret(slot: String): String? = if (slot=="v1") oldPreferences.getString("NOTION_API_KEY",null) else credentials.get(slot)
-    override fun saveSecret(slot: String,value: String): Boolean {
-        if (!credentials.save(slot,value)) return false
-        // Only migrate a credential the user selected and successfully verified in read-only mode.
-        if (slot=="legacy" && value.isNotEmpty() && value==oldPreferences.getString("NOTION_API_KEY",null)) {
+    override fun saveSecret(slot: String,value: String): Boolean = credentials.save(slot,value)
+
+    // Clear v1 only after secure storage and the database transaction have both succeeded.
+    override fun finishLegacyMigration(token: String) {
+        if (token.isNotEmpty() && token==oldPreferences.getString("NOTION_API_KEY",null)) {
             oldPreferences.edit(commit=true) { remove("NOTION_API_KEY") }
         }
-        return true
     }
     override fun saveBackup(contents: String) {
         pendingFile=contents

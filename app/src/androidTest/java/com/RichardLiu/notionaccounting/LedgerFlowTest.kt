@@ -83,6 +83,19 @@ class LedgerFlowTest {
         Assert.assertEquals("十二月工资",entry.note)
     }
 
+    @Test fun keyStoreRoundTripUsesAnIsolatedTestSlot() {
+        val slot = "test-${UUID.randomUUID()}"
+        val example = UUID.randomUUID().toString()
+        val store = CredentialStore(application)
+        try {
+            Assert.assertTrue(store.save(slot,example))
+            Assert.assertEquals(example,CredentialStore(application).get(slot))
+        } finally {
+            Assert.assertTrue(store.save(slot,""))
+        }
+        Assert.assertNull(CredentialStore(application).get(slot))
+    }
+
     @Test fun sampleBookIsIsolated() {
         tap("体验示例账本")
         await("11,571.30")

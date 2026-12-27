@@ -209,7 +209,7 @@ fun Segment(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
         labels.forEachIndexed { i,title ->
             val chosen = i == (drag ?: selected)
             val shape = RoundedCornerShape(13.dp)
-            Box(Modifier.weight(1f).heightIn(min=40.dp).fillMaxHeight()
+            Box(Modifier.weight(1f).heightIn(min=42.dp).fillMaxHeight()
                 .then(if (chosen) Modifier.shadow(2.dp,shape).background(if (palette.dark) Color(0xff555860) else white,shape) else Modifier)
                 .clip(shape).clickable(role=Role.Tab) { onSelect(i) }
                 .semantics { this.selected = selected == i }.padding(horizontal=2.dp,vertical=5.dp),

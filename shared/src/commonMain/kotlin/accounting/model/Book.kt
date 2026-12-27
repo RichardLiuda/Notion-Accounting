@@ -50,6 +50,9 @@ class Book(val documents: Map<String, Document>) {
     private val contested = receiptConflicts.values.flatten().mapTo(mutableSetOf()) { it.id }
     val entries = allEntries.filterNot { it.id in contested }.sortedWith(
         compareByDescending<Entry> { it.date }.thenByDescending { documents[it.id]?.current?.changed }.thenBy { it.id })
+    // Trashed transactions can still be restored. Their amounts and quotes must keep
+    // the same meaning while they're in the trash or awaiting conflict resolution.
+    val hasEntryHistory = documents.values.any { it.current.item is Entry }
     val plans = items.filterIsInstance<Plan>().sortedBy { it.start }
     val quotes = items.filterIsInstance<Rate>().filter { it.base == settings.base }.sortedByDescending { it.quote.date }
     val decisions = items.filterIsInstance<Decision>().associateBy { it.occurrence }
@@ -61,6 +64,14 @@ class Book(val documents: Map<String, Document>) {
     }.sortedByDescending { it.day }
     val deleted = documents.values.filter { it.current.removed && it.current.item is Entry && it.remote == null }
         .sortedByDescending { it.current.changed }
+
+    fun currencyLocked(id: String) = documents.values.any { doc ->
+        when (val item = doc.current.item) {
+            is Entry -> item.involves(id)
+            is Plan -> item.account == id
+            else -> false
+        }
+    }
 
     fun account(id: String) = requireNotNull(pockets[id]) { "找不到关联账户，请检查同步状态" }
     fun quote(currency: String, date: LocalDate) =
@@ -113,7 +124,7 @@ class Book(val documents: Map<String, Document>) {
         }.sortedBy { it.due }.toList()
     }
 
-    fun isBlank() = allEntries.isEmpty() && plans.isEmpty() && legacy.isEmpty() && accounts.all { it.opening == 0L }
+    fun isBlank() = !hasEntryHistory && plans.isEmpty() && legacy.isEmpty() && accounts.all { it.opening == 0L }
     fun archive() = Archive(documents = documents.values.toList())
 
     fun edit(vararg changed: Item, remove: Set<String> = emptySet()): Book {
@@ -125,10 +136,10 @@ class Book(val documents: Map<String, Document>) {
             require(old == null || old.current.item::class == item::class) { "记录标识重复" }
             if (old?.effective == item) continue
             if (item is Account && old?.effective is Account && (old.effective as Account).currency != item.currency) {
-                require(allEntries.none { it.involves(item.id) } && plans.none { it.account == item.id }) { "已有流水或计划的账户不能更改币种" }
+                require(!currencyLocked(item.id)) { "含历史流水或计划的账户不能更改币种" }
             }
             if (item is Settings && item.base != settings.base) {
-                require(allEntries.isEmpty()) { "已有交易，请保留原本位币以保护历史汇率" }
+                require(!hasEntryHistory) { "已有交易，请保留原本位币以保护历史汇率" }
             }
             val version = Version(item, superseded = old?.current?.superseded.orEmpty())
             next[item.id] = old?.copy(current = version) ?: Document(version)
