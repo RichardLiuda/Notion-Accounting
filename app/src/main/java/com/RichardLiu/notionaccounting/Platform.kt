@@ -112,20 +112,28 @@ internal open class MobileModel(application: Application, store: Store) :
     private val oldPreferences
         get() = context.getSharedPreferences("notion_settings", Context.MODE_PRIVATE)
 
-    override fun previousDatabase() =
-        oldPreferences.getString("NOTION_DATABASE_ID", null)?.takeIf {
-            it.isNotBlank() && oldPreferences.contains("NOTION_API_KEY")
-        }
+    // Inspect each original setting independently. A missing/empty token must never hide
+    // a recoverable database ID, or a missing ID a still usable read-only credential.
+    private fun previousValue(key: String) =
+        runCatching { oldPreferences.getString(key, null)?.trim()?.takeIf { it.isNotEmpty() } }
+            .getOrNull()
+
+    override fun previousDatabase() = previousValue("NOTION_DATABASE_ID")
+
+    override fun previousSummary(weekly: Boolean) =
+        previousValue(
+            if (weekly) "NOTION_WEEK_SUMMARY_DATABASE_ID" else "NOTION_MONTH_SUMMARY_DATABASE_ID"
+        ) != null
 
     override fun secret(slot: String): String? =
-        if (slot == "v1") oldPreferences.getString("NOTION_API_KEY", null)
+        if (slot == "v1") previousValue("NOTION_API_KEY")
         else credentials.get(slot)
 
     override fun saveSecret(slot: String, value: String): Boolean = credentials.save(slot, value)
 
     // Clear v1 only after secure storage and the database transaction have both succeeded.
     override fun finishLegacyMigration(token: String) {
-        if (token.isNotEmpty() && token == oldPreferences.getString("NOTION_API_KEY", null)) {
+        if (token.isNotEmpty() && token == previousValue("NOTION_API_KEY") && token == credentials.get("legacy")) {
             oldPreferences.edit(commit = true) { remove("NOTION_API_KEY") }
         }
     }

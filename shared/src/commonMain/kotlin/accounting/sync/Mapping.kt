@@ -110,10 +110,13 @@ internal val legacySchema =
         "Amount" to "number",
         "Tags" to "select",
         "Real date" to "formula",
+        "Date" to "date",
         "Month" to "formula",
         "Week" to "formula",
         "月度总结" to "relation",
         "周度总结" to "relation",
+        "月度收入" to "relation",
+        "周度收入" to "relation",
     )
 
 /** Stable property identifiers survive a rename. Wire names only matter during first discovery. */
@@ -147,7 +150,14 @@ internal data class Fields(val ids: Map<String, String>, val names: Map<String, 
                         props.entries.firstOrNull { it.value.jsonObject.str("id") == known }?.key
                     else label
                 val prop = name?.let { props[it]?.jsonObject }
-                if (legacy && prop == null && label !in setOf("Reminder", "Amount")) continue
+                if (legacy && label !in setOf("Reminder", "Amount")) {
+                    if (prop == null) continue
+                    if (
+                        (type == "relation" || label in setOf("Date", "Month", "Week")) &&
+                            prop.str("type") != type
+                    )
+                        continue
+                }
                 require(
                     name != null &&
                         prop != null &&
@@ -310,16 +320,22 @@ internal fun readPage(page: JsonObject, fields: Fields): Remote {
 internal fun legacyPage(page: JsonObject, source: String, fields: Fields): Legacy {
     val p = fields.normalize(page.child("properties"))
     val real = p.child("Real date")
-    val start =
-        (real.child("formula").child("date").str("start") ?: real.child("date").str("start"))?.take(
-            10
-        )
+    // Some v1 databases have only a formula date. The manual Date column can also be
+    // filled when that formula is empty. A page creation timestamp is not a transaction date.
+    val day =
+        listOfNotNull(
+                real.child("formula").child("date").str("start"),
+                real.child("date").str("start"),
+                real.child("formula").str("string"),
+                p.child("Date").child("date").str("start"),
+            )
+            .firstNotNullOfOrNull { runCatching { LocalDate.parse(it.take(10)) }.getOrNull() }
     return Legacy(
         page.required("id"),
         p.child("Reminder").rich("title"),
         p.child("Amount").str("number")?.let(::wireDecimal).orEmpty(),
         p.child("Tags").child("select").str("name").orEmpty(),
-        start?.let { runCatching { LocalDate.parse(it) }.getOrNull() },
+        day,
         p.child("Description").rich(),
         source,
         page.str("last_edited_time").orEmpty(),

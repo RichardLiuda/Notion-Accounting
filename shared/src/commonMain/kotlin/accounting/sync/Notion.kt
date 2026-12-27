@@ -43,14 +43,34 @@ fun notionId(link: String): String {
 class ConnectionError(message: String, val definite: Boolean = false, val code: Int = 0) :
     Exception(message)
 
-data class Source(val id: String, val title: String)
+data class Source(val id: String, val title: String, val suggested: Direction? = null)
 
-@Serializable data class LegacyLink(val source: String, val fields: Map<String, String>)
+@Serializable
+data class LegacySource(
+    val source: String,
+    val fields: Map<String, String>,
+    val title: String = "",
+    val suggested: Direction? = null,
+)
+
+/** Keep the original two keys so a saved single-source link needs no database migration. */
+@Serializable
+data class LegacyLink(
+    val source: String,
+    val fields: Map<String, String>,
+    val title: String = "",
+    val suggested: Direction? = null,
+    val additional: List<LegacySource> = emptyList(),
+) {
+    val sources: List<LegacySource>
+        get() = listOf(LegacySource(source, fields, title, suggested)) + additional
+}
 
 data class LegacyPreview(
     val link: LegacyLink,
     val rows: List<Legacy>,
     val relations: Map<String, String>,
+    val warnings: List<String> = emptyList(),
 )
 
 internal fun timeFilter(column: String, operator: String, value: String) =
@@ -80,6 +100,7 @@ class Notion(
         body: JsonObject? = null,
         names: Collection<String> = emptyList(),
         safe: Boolean = method == HttpMethod.Get,
+        cursor: String? = null,
     ): JsonObject {
         require(!path.startsWith("/") && ".." !in path && path.none { it in "?#" })
         for (attempt in 0..3) {
@@ -91,6 +112,7 @@ class Notion(
                             header("Notion-Version", "2026-12-01")
                             bearerAuth(token)
                             names.forEach { parameter("filter_properties", it) }
+                            if (cursor != null) parameter("start_cursor", cursor)
                             if (body != null) {
                                 contentType(ContentType.Application.Json)
                                 setBody(body.toString())
@@ -313,9 +335,16 @@ class Notion(
     suspend fun inspectLegacy(
         source: String,
         saved: Map<String, String> = emptyMap(),
+        title: String = "",
+        suggested: Direction? = null,
     ): LegacyPreview {
         val ds = request("data_sources/${notionId(source)}")
         val fields = Fields.read(ds, true, saved)
+        val candidate = legacyCandidate(ds, title, source, fields)
+        // Summary relations are metadata only. Do not fetch summary page identifiers,
+        // Month/Week formulas or rollups when reading the transaction rows.
+        val columns = setOf("Reminder", "Amount", "Description", "Tags", "Real date", "Date")
+        val details = fields.copy(names = fields.names.filterKeys { it in columns })
         val relations =
             fields.names
                 .mapNotNull { (label, name) ->
@@ -324,8 +353,8 @@ class Notion(
                 }
                 .toMap()
         return LegacyPreview(
-            LegacyLink(source, fields.ids),
-            pages(source, fields).map { legacyPage(it, source, fields) },
+            LegacyLink(source, fields.ids, candidate.title, candidate.suggested ?: suggested),
+            pages(source, details).map { legacyPage(it, source, details) },
             relations,
         )
     }

@@ -5,7 +5,17 @@ import accounting.sync.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.encodeToString
 
-internal fun LedgerSession.network(
+private fun Exception.userMessage() =
+    when (this) {
+        is ConnectionError -> message.orEmpty()
+        is IllegalArgumentException,
+        is IllegalStateException ->
+            message?.takeIf { msg -> msg.length < 115 && msg.any { it in '一'..'龥' } }
+                ?: "记录格式不匹配，请核对模板和备份"
+        else -> "未能完成操作，请检查网络和存储空间"
+    }
+
+fun LedgerSession.network(
     title: String,
     silent: Boolean = false,
     action: suspend () -> Unit,
@@ -20,16 +30,7 @@ internal fun LedgerSession.network(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            lastError =
-                when (e) {
-                    is ConnectionError -> e.message.orEmpty()
-                    is IllegalArgumentException,
-                    is IllegalStateException ->
-                        e.message?.takeIf { msg ->
-                            msg.length < 115 && msg.any { it in '一'..'龥' }
-                        } ?: "记录格式不匹配，请核对模板和备份"
-                    else -> "未能完成操作，请检查网络和存储空间"
-                }
+            lastError = e.userMessage()
             if (!silent) notifyUser(lastError)
         } finally {
             busy = false
@@ -38,9 +39,9 @@ internal fun LedgerSession.network(
     }
 }
 
-internal fun LedgerSession.client(token: String) = Notion(http, token.trim()) { progress = it }
+fun LedgerSession.client(token: String) = Notion(http, token.trim()) { progress = it }
 
-internal suspend fun LedgerSession.connect(snapshot: Snapshot, token: String, replace: Boolean) {
+suspend fun LedgerSession.connect(snapshot: Snapshot, token: String, replace: Boolean) {
     val before = current
     val (b, link) = withContext(Dispatchers.Default) { snapshot.join(before, replace) }
     replaceBook(b, link, expected = before, token = token.trim())
@@ -49,37 +50,63 @@ internal suspend fun LedgerSession.connect(snapshot: Snapshot, token: String, re
 
 fun LedgerSession.disconnect(legacy: Boolean = false) {
     network("正在断开") {
-        val key = if (legacy) "legacy" else "ledger"
-        require(host.saveSecret(key, "")) { "无法清除系统凭据，请重试" }
-        if (legacy) {
-            store.setOption("legacy", "")
-            legacyLink = null
-        } else {
-            store.setOption("connection", "")
-            connection = null
-        }
+        clearConnection(legacy)
         notifyUser("已断开，保留本机数据")
     }
 }
 
 fun LedgerSession.sync(full: Boolean = false) {
+    if (connection == null && (!full || legacyLink == null)) return
     network("正在同步", silent = !full) {
-        connection?.let { active ->
+        synchronize(full, ::client)
+        if (full)
+            notifyUser(
+                when {
+                    connection == null -> "旧库已读取，${current.legacy.size} 笔待核对"
+                    current.conflictCount != 0 || current.unsent != 0 -> "已核对远端，仍有待处理的记录"
+                    current.legacy.isNotEmpty() -> "已同步，${current.legacy.size} 笔旧账待核对"
+                    else -> "已同步"
+                }
+            )
+    }
+}
+
+/**
+ * New entries never trigger a full scan of a legacy database. A manual refresh checks both
+ * connections independently, even if one of their tokens was revoked.
+ */
+internal suspend fun LedgerSession.synchronize(full: Boolean, open: (String) -> Notion) {
+    require(!demo) { "请先退出示例账本" }
+    val problems = mutableListOf<String>()
+    suspend fun attempt(name: String, action: suspend () -> Unit) {
+        try {
+            action()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            problems.add("$name · ${e.userMessage()}")
+        }
+    }
+    connection?.let { active ->
+        attempt("新版模板") {
             val token = requireNotNull(host.secret("ledger")) { "请重新连接 Notion" }
-            val result = Synchronizer(client(token), this) { progress = it }.sync(active, full)
+            val result = Synchronizer(open(token), this) { progress = it }.sync(active, full)
+            require(connection == active) { "连接已变更，请重新同步" }
             store.setOption("connection", format.encodeToString(result))
             connection = result
         }
-        legacyLink?.let { link ->
-            val token = requireNotNull(host.secret("legacy")) { "请重新连接旧库" }
-            val data = client(token).inspectLegacy(link.source, link.fields)
-            apply { b -> b.edit(*data.rows.toTypedArray()) }
-        }
-        if (full)
-            notifyUser(
-                if (current.conflictCount == 0 && current.unsent == 0) "已同步" else "已核对远端，仍有待处理的记录"
-            )
     }
+    if (full)
+        legacyLink?.let { link ->
+            attempt("旧库") {
+                val token = requireNotNull(host.secret("legacy")) { "请重新连接旧库" }
+                val data =
+                    open(token).inspectLegacySources(link.sources.map { it.choice() }, link.sources)
+                refreshLegacy(link, data)
+                problems.addAll(data.warnings)
+            }
+        }
+    if (problems.isNotEmpty()) throw ConnectionError(problems.joinToString("。"))
 }
 
 fun LedgerSession.fetchRates() {

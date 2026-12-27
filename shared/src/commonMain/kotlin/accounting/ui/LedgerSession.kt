@@ -68,6 +68,13 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
     var legacyLink by mutableStateOf<LegacyLink?>(null)
         internal set
 
+    var previousNotion by mutableStateOf(PreviousNotion())
+        private set
+
+    private fun checkPrevious(detached: LegacyLink? = previousNotion.saved) {
+        previousNotion = PreviousNotion.detect(host, legacyLink ?: detached)
+    }
+
     var preview by mutableStateOf<Book?>(null)
     var rollbackAvailable by mutableStateOf(false)
     var drafts = mutableStateMapOf<String, Map<String, String>>()
@@ -96,6 +103,14 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
                         .option("legacy")
                         ?.takeIf { it.isNotBlank() }
                         ?.let { format.decodeFromString<LegacyLink>(it) }
+                val detached =
+                    store
+                        .option("legacy_recovery")
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let {
+                            runCatching { format.decodeFromString<LegacyLink>(it) }.getOrNull()
+                        }
+                checkPrevious(detached)
                 val savedAppearance = store.option("appearance")
                 appearance =
                     Appearance.entries.find { it.name == savedAppearance } ?: Appearance.SYSTEM
@@ -134,7 +149,7 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         pendingReminder?.let { openReminder(it) }
         if (!demo) {
             updateAlerts()
-            if ((connection != null || legacyLink != null) && !busy) enqueueSync()
+            if (connection != null && !busy) enqueueSync()
         }
     }
 
@@ -255,7 +270,7 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
     }
 
     internal fun enqueueSync() {
-        if (demo || connection == null && legacyLink == null) return
+        if (demo || connection == null) return
         syncJob?.cancel()
         syncJob = scope.launch {
             delay(1700)
@@ -268,8 +283,14 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
     // paired with old rows if the database transaction fails.
     private suspend fun withCredential(slot: String, token: String, commit: suspend () -> Unit) {
         val before = host.secret(slot).orEmpty()
-        require(token.isNotBlank() && host.saveSecret(slot, token)) { "系统无法安全保存令牌，本机可继续使用" }
+        require(token.isNotBlank()) { "请填写令牌" }
+        if (before == token) {
+            commit()
+            return
+        }
         try {
+            require(host.saveSecret(slot, token)) { "系统无法安全保存令牌，本机可继续使用" }
+            require(host.secret(slot) == token) { "无法验证安全存储，原连接未更改" }
             commit()
         } catch (failure: Throwable) {
             host.saveSecret(slot, before)
@@ -277,24 +298,76 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         }
     }
 
-    internal suspend fun includeLegacy(preview: LegacyPreview, token: String) = lock.withLock {
-        require(!demo && legacyLink == null) { "请先断开原旧库连接" }
+    internal suspend fun clearConnection(legacy: Boolean) = lock.withLock {
+        require(!demo) { "请先退出示例账本" }
+        val key = if (legacy) "legacy" else "ledger"
+        val options =
+            if (legacy) listOf(Preference("legacy", ""), Preference("legacy_recovery", ""))
+            else listOf(Preference("connection", ""))
+        val before = host.secret(key)
+        withContext(NonCancellable) {
+            try {
+                require(host.saveSecret(key, "")) { "无法清除系统凭据，请重试" }
+                store.write(current, current, options = options)
+            } catch (error: Throwable) {
+                if (before != null) host.saveSecret(key, before)
+                throw error
+            }
+            if (legacy) {
+                legacyLink = null
+                checkPrevious(null)
+            } else connection = null
+        }
+    }
+
+    // Only the pending raw copies may change. Missing pages are never treated as
+    // deletions, and reviewed entries get a new revision only through importLegacy.
+    internal suspend fun refreshLegacy(expected: LegacyLink, batch: LegacyPreview) = lock.withLock {
+        require(!demo && legacyLink == expected) { "旧库连接已变更，请重新检查" }
+        val old = current
+        val next = withContext(Dispatchers.Default) { old.edit(*batch.rows.toTypedArray()) }
+        // Preserve an inaccessible source so a future manual retry can pick it up.
+        val link = if (batch.warnings.isEmpty()) batch.link else expected
+        val options =
+            if (link != expected) listOf(Preference("legacy", format.encodeToString(link)))
+            else emptyList()
+        withContext(NonCancellable) {
+            withContext(Dispatchers.Default) { store.write(old, next, options = options) }
+            persisted = next
+            if (link != expected) {
+                legacyLink = link
+                checkPrevious()
+            }
+        }
+    }
+
+    internal suspend fun includeLegacy(
+        preview: LegacyPreview,
+        token: String,
+        expected: LegacyLink? = null,
+    ) = lock.withLock {
+        require(!demo && legacyLink == expected) { "旧库连接已变更，请重新检查" }
         val old = current
         val next = withContext(Dispatchers.Default) { old.edit(*preview.rows.toTypedArray()) }
         val option = Preference("legacy", format.encodeToString(preview.link))
         withContext(NonCancellable) {
             withCredential("legacy", token) {
                 withContext(Dispatchers.Default) {
-                    store.write(old, next, options = listOf(option))
+                    store.write(
+                        old,
+                        next,
+                        options = listOf(option, Preference("legacy_recovery", "")),
+                    )
                 }
             }
             persisted = next
             legacyLink = preview.link
             host.finishLegacyMigration(token)
+            checkPrevious()
         }
     }
 
-    internal suspend fun replaceBook(
+    suspend fun replaceBook(
         next: Book,
         link: Connection? = null,
         expected: Book = current,
@@ -307,6 +380,10 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
             withContext(Dispatchers.Default) {
                 buildList {
                     if (!same) add(Preference("rollback", format.encodeToString(old.archive())))
+                    if (!same)
+                        legacyLink?.let {
+                            add(Preference("legacy_recovery", format.encodeToString(it)))
+                        }
                     if (link != null) add(Preference("connection", format.encodeToString(link)))
                 }
             }
@@ -320,8 +397,11 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         }
         if (!same) {
             rollbackAvailable = true
+            // A book replacement disables sync. Only an explicit disconnect forgets the
+            // legacy credential. Reconnecting still requires a read-only check and confirmation.
+            val previous = legacyLink ?: previousNotion.saved
             legacyLink = null
-            host.saveSecret("legacy", "")
+            checkPrevious(previous)
         }
         connection = link
         if (link == null) host.saveSecret("ledger", "")

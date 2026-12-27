@@ -28,7 +28,12 @@ fun SettingsPage() {
                 if (!s.demo) {
                     Line(
                         "Notion 同步",
-                        if (s.connection != null) "已连接" else "本机记账",
+                        when {
+                            s.connection != null -> "已连接"
+                            s.legacyLink != null -> "旧库只读"
+                            s.previousNotion.found -> "发现旧版配置"
+                            else -> "本机记账"
+                        },
                         icon = Symbol.Cloud,
                     ) {
                         s.host.open("sync", "Notion 同步", false)

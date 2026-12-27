@@ -16,6 +16,8 @@ interface MobileHost {
 
     fun previousDatabase(): String?
 
+    fun previousSummary(weekly: Boolean): Boolean
+
     fun secret(slot: String): String?
 
     fun saveSecret(slot: String, value: String): Boolean

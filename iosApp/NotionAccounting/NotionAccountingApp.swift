@@ -99,6 +99,7 @@ final class Coordinator: NSObject, ObservableObject, MobileHost, UNUserNotificat
     }
 
     func previousDatabase() -> String? { nil }
+    func previousSummary(weekly: Bool) -> Bool { false }
     func finishLegacyMigration(token: String) {}
 
     func secret(slot: String) -> String? {
