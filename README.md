@@ -1,97 +1,98 @@
-# Notion Accounting App
+# Notion 记账 · Notion Accounting 2.0
 
-一个基于 Notion API 的 Android 记账应用，可以将你的收支记录同步到 Notion 数据库中。
+在 iPhone 和 Android 手机上离线记账，按实际到账日记录工资，用自己的 Notion 同步。打开应用即可记第一笔，无需注册，也可以先试用独立的示例账本。
 
-## 功能特点
+| iPhone · 流水 | iPhone · 周期收入 | Android · 换汇后结余 | Android · 深色模式 |
+| --- | --- | --- | --- |
+| ![示例流水和待确认工资](docs/screens/ios-ledger.png) | ![每月工资的待到账计划](docs/screens/ios-plans.png) | ![确认收入与跨币种转账后的结余](docs/screens/android-ledger.png) | ![深色模式的账户余额](docs/screens/android-dark.png) |
 
-- 📱 原生 Android 应用，使用 Jetpack Compose 构建现代化 UI
-- 💰 支出记录
-- 📊 可视化统计展示（日/周/月度支出趋势）
-- 🗂️ 多种支出分类
-- 📅 日历视图查看每日支出
-- ↕️ 下拉刷新同步数据
-- 🌙 支持浅色/深色主题
-- 🔄 实时同步到 Notion 数据库
+截图取自模拟器，使用虚构账目。当前交付范围为 iPhone 和 Android 手机，桌面端暂缓。
 
-## 开始使用
+## 开始记账
 
-### 前置要求
+1. 打开「流水」，点右上角 **＋**。选择支出、收入或转账，填写金额和账户。保存成功后，即使没有网络也能看到余额和统计。
+2. 默认本位币为 CNY，初始账户为现金。可在「设置 → 账本设置」调整币种、账本时区和每周起始日。已有历史流水时，更换本位币会先展示重算结果，再另存独立账本。
+3. 在「账户 → 添加账户」设置名称、币种、期初余额和起算日。同一张卡持有多种外币时，按币种分别建同名账户。起算日前的流水保留在报表里，余额从起算日开始计算。
+4. 在「计划 → 添加周期收入」设置名称、金额、收款账户、频率和起止日。可以每周、每两周、每月、每月末或每年发薪。31 日遇到短月按月末计算，下个月回到原定日期。
+5. 在「统计」切换日、周、月、年或自选期间。点趋势或日历查看明细。误删可到「设置 → 最近删除」恢复。
 
-1. 一个 Notion 账号
-2. Notion API Key
-3. Android 8.0 (API 26) 或更高版本的设备
+「体验示例账本」内的记账改动只在此次体验中有效。退出后回到自己的账本。
 
-### 获取 Notion API Key
+### 工资如何计入收入
 
-1. 访问 [Notion Developers](https://developers.notion.com/)
-2. 点击 "View my integrations"
-3. 创建一个新的 integration
-4. 复制生成的 API Key
+- 单笔收入可以先标为「待到账」。周期计划会生成待办，到期提醒不会自动增加余额。未允许通知时，仍能在「计划」中核对。
+- 确认时填写实收日期、金额、账户和汇率。跨月到账计入实际收款月份。可以分次领取、延期、跳过本期或结清差额。
+- 如果已手工记过，选择「关联已有流水」。解除关联保留原流水，撤销实收会改变余额。关联退款在退款日冲减对应支出。
+- 点击首页的眼睛图标可隐藏浏览时的金额。编辑时会显示原始金额。
 
-### 设置 Notion 数据库
+### 换汇后如何对账
 
-1. 在 Notion 中创建三个数据库：
-   - 交易记录数据库
-   - 月度总结数据库
-   - 周度总结数据库
+账本用币种最小单位保存金额。历史收支使用入账时的折算价，账户估值可以随最新报价变化。通过「账户 → 汇率」手动报价，或按需下载[欧洲央行参考价](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html)。缺价时保留原币余额并标明待折算，补同日汇率后完成折算。
 
-2. 为每个数据库添加必要的属性：
-   - （等我找时间出个图文教程或者整理个模版出来吧）
+以下为两端用同一组模拟数据得到的结果，起始余额均为零。
 
-3. 分享数据库给你的 integration（点击右上角的 Share 按钮，选择你创建的 integration）
+| 步骤 | USD 余额 | CNY 余额 | 本位币收支 |
+| --- | ---: | ---: | --- |
+| 计划领取 1,000 USD，尚未确认 | 0 | 0 | 0 |
+| 以 7.20 确认全部到账 | 1,000 | 0 | 收入 7,200.00 CNY |
+| 从美元账户转出 100 USD，实收 718 CNY，另扣 1 USD 手续费 | 899 | 718 | 支出 7.20 CNY |
 
-4. 复制各个数据库的 ID（从数据库 URL 中获取）
+本月结余为 **7,192.80 CNY**。按 7.20 估值的总资产为 **7,190.80 CNY**。相差的 2 元来自实际成交价 7.18 与估值价 7.20 之间的差额。转账本金不计收支。
 
-### 配置应用
+## 连接 Notion 或换机
 
-1. 打开应用，进入"设置"页面
-2. 填入以下信息：
-   - Notion API Key
-   - 交易记录数据库 ID
-   - 月度总结数据库 ID
-   - 周度总结数据库 ID
-3. 点击"保存设置"
+- **新建账本**　进入「设置 → Notion 同步 → 创建新账本模板」，授权一个空白父页面，应用会在其中创建数据库和视图。
+- **第二台手机**　选择「连接已有模板」，粘贴第一台手机显示的数据库 ID。先核对两边的账本预览，加入另一账本会替换本地内容。
+- **延续旧版**　选择「只读接入旧库」。旧版缺少可靠的收支方向，需确认账户、币种、日期和类型后才计入余额。应用保留原交易库及周、月总结，不向旧库回写。
+- **本地换机**　在原设备「设置 → 导出账本」，将文件转到新设备，再用「从文件恢复」预览并确认。JSON 文件含明文账目，不含连接令牌。请妥善保存，换机后需重新配置同步。
 
-## 使用说明
+完整步骤见 [Notion 接入与旧账迁移](docs/Notion-接入与迁移.md)。当前已用模拟接口验证同步，尚未在真实 Notion 工作区完成联调。建议先用空白测试页核对，再连接个人账本。
 
-### 记录交易
+## 从源码运行
 
-1. 点击底部导航栏的"添加"按钮
-2. 选择交易类型（收入/支出）
-3. 输入金额
-4. 选择分类
-5. 添加备注（可选）
-6. 点击"记一笔"按钮保存
+共享层使用 Kotlin Multiplatform、Compose Multiplatform、Room / SQLite 和 Ktor。iOS 由 SwiftUI 管理导航栈、标签栏和系统面板。Android 使用 Compose、系统返回和系统文件选择器。最低版本为 **iOS 16** 和 **Android 8.0（API 26）**。
 
-### 查看统计
+开发环境使用 Gradle Wrapper、JDK 22、Android SDK Platform 37.2 和 Build Tools 37.0.0。Gradle 可通过 `ANDROID_HOME` 或未跟踪的 `local.properties` 中的 `sdk.dir` 找到 SDK。构建时无需 Notion 令牌。
 
-1. 点击底部导航栏的"统计"按钮
-2. 可以查看：
-   - 今日支出
-   - 本周支出
-   - 本月支出
-   - 月度支出趋势图
-   - 日历视图
+### Android
 
-### 管理交易记录
+```sh
+./gradlew :shared:jvmTest :app:assembleDebug :app:lintDebug
+```
 
-1. 点击底部导航栏的"记录"按钮
-2. 向左滑动某条记录可以删除
-3. 下拉可以刷新同步数据
+调试包位于 `app/build/outputs/apk/debug/app-debug.apk`。可在 Android Studio 运行 `app`，或指定测试设备安装。
 
-## 隐私说明
+```sh
+adb devices
+export ANDROID_SERIAL='填写测试设备序列号'
+adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
+```
 
-- 所有数据都存储在你的 Notion 数据库中
-- API Key 仅保存在本地设备
-- 不收集任何用户个人信息
+使用 `./gradlew :app:assembleRelease :app:bundleRelease` 生成未签名发布产物。新版沿用旧版包名 `com.RichardLiu.notionaccounting`。**覆盖安装旧版需要匹配原签名**，不要为安装调试包卸载尚未备份的旧应用。
 
-## 技术栈
+### iPhone
 
-- Kotlin
-- Jetpack Compose
-- Material Design 3
-- Hilt（依赖注入）
-- Retrofit（网络请求）
-- Coroutines（异步处理）
-- Vico（图表库）
+在 Apple 芯片 Mac 上打开 [NotionAccounting.xcodeproj](iosApp/NotionAccounting.xcodeproj)，选择 `NotionAccounting` 和一台 iPhone 模拟器运行。Xcode 会调用 [build-shared.sh](iosApp/build-shared.sh) 构建对应的静态框架。当前支持 arm64 模拟器与 arm64 真机。真机安装需在 Xcode 中配置自己的签名团队。
 
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+xcrun simctl list devices available
+# 将下方的模拟器 UUID 换成上一条命令列出的设备标识
+xcodebuild -project iosApp/NotionAccounting.xcodeproj -scheme NotionAccounting \
+  -destination 'platform=iOS Simulator,id=模拟器UUID' \
+  -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
+```
+
+## 代码与验证
+
+| 路径 | 主要内容 |
+| --- | --- |
+| [共享业务](shared/src/commonMain/kotlin/accounting/model) | 金额精度、账户、周期、退款、收支和估值 |
+| [本地存储](shared/src/commonMain/kotlin/accounting/storage) · [同步](shared/src/commonMain/kotlin/accounting/sync) | 事务、备份、Notion 字段映射、分页、冲突与汇率 |
+| [共享页面](shared/src/commonMain/kotlin/accounting/ui) | 流水、账户、计划、统计、设置和编辑器 |
+| [Android](app/src/main) · [iOS](iosApp/NotionAccounting) | 导航、文件、提醒、系统凭据 |
+| [共享测试](shared/src/commonTest) · [SQLite 测试](shared/src/jvmTest) · [Android 测试](app/src/androidTest) · [iPhone 测试](iosApp/NotionAccountingUITests) | 核心规则、故障恢复与设备交互 |
+
+[图标生成脚本](tools/GenerateIcons.swift) 可在 macOS 上用 `xcrun swift tools/GenerateIcons.swift` 重新生成两端的商店图标。
+
+[移动端验证记录](docs/移动端验证.md) 列出了可复现步骤和发布前仍需完成的工作。[重构方案](docs/Notion-Accounting-重构方案.md) 保留立项时的源码分析和设计依据，以当前实现与验证记录为准。
