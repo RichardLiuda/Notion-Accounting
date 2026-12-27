@@ -68,7 +68,15 @@ export ANDROID_SERIAL='填写测试设备序列号'
 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-使用 `./gradlew :app:assembleRelease :app:bundleRelease` 生成未签名发布产物。新版沿用旧版包名 `com.RichardLiu.notionaccounting`。**覆盖安装旧版需要匹配原签名**，不要为安装调试包卸载尚未备份的旧应用。
+**手机上已有 v1.0 时请保留原应用和数据。** 从其他电脑编译的同包名调试版通常无法覆盖安装。请按需要选择下表的构建方式。
+
+| 用途 | 构建方法 | 安装效果 |
+| --- | --- | --- |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.0.0-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion 记账 2.0」，数据独立 |
+| 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
+
+[原地升级说明](docs/Notion-接入与迁移.md#android-v1-update)包含旧密钥定位、证书匹配检查及升级后如何接续旧账。
 
 ### iPhone
 
