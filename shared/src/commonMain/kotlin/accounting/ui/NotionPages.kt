@@ -1,0 +1,298 @@
+package accounting.ui
+
+import accounting.model.*
+import accounting.sync.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.unit.dp
+import kotlinx.datetime.*
+import kotlin.time.Instant
+
+@Composable
+fun SyncPage() {
+    val s=app
+    val b=s.current
+    val link=s.connection
+    val last=link?.lastSync?.takeIf { it>0L }?.let { Instant.fromEpochMilliseconds(it).toLocalDateTime(TimeZone.of(b.settings.zone)) }
+    var confirm by remember { mutableStateOf("") }
+    val doubtful=b.documents.values.filter { it.uncertainCreate }
+    ScreenList {
+        item {
+            if (s.busy) Hint(s.progress,palette.blue)
+            if (s.lastError.isNotBlank()) Hint(s.lastError,palette.red)
+            if (link==null) {
+                Panel {
+                    Line("创建新账本模板",detail="在已授权的空白页面中创建数据库",icon=Symbol.Plus) {
+                        s.host.open("connect/new","创建模板",true)
+                    }
+                    Rule(58)
+                    Line("连接已有模板",detail="加入另一台设备的账本，或连接空模板",icon=Symbol.Link,accent=palette.green) {
+                        s.host.open("connect/join","连接模板",true)
+                    }
+                }
+                Hint("可先在本机记账，无需注册。每台手机分别配置自己的 Notion 内部连接。")
+            } else {
+                Panel {
+                    Line("已连接",link.book.take(8),last?.let { "上次同步 ${it.date} ${it.time.toString().take(5)}" } ?: "等待首次同步",
+                        Symbol.Cloud,palette.green)
+                    Rule()
+                    Line("本机流水","${b.entries.size} 笔")
+                    Rule()
+                    Line("待上传","${b.unsent} 条")
+                    Rule()
+                    Line("断开连接",destructive=true,arrow=false) { confirm="ledger" }
+                }
+                Hint("可在其他手机粘贴以下数据库 ID 并加入同一账本。")
+                SelectionContainer { Label(link.database,14,palette.blue,modifier=Modifier.padding(horizontal=8.dp)) }
+                Gap(14)
+            }
+            if (link!=null || s.legacyLink!=null) Action(if (s.busy) "同步中" else "立即完整同步",icon=Symbol.Repeat,enabled=!s.busy) { s.sync(true) }
+            Section("旧版账本")
+            Panel {
+                if (s.legacyLink==null) Line("只读接入旧库",detail="检查旧交易库，保留原有周、月关联",icon=Symbol.Folder,accent=palette.orange) {
+                    s.host.open("connect/legacy","旧库检查",true)
+                } else Line("断开旧库连接",detail="已导入的账目仍保留",destructive=true) { confirm="legacy" }
+                if (b.legacy.isNotEmpty()) {
+                    Rule()
+                    Line("待核对","${b.legacy.size} 笔",icon=Symbol.Clock) { s.host.open("legacyReview","旧账核对",true) }
+                }
+            }
+            Hint("旧版未存收支方向。只有核对后的旧账会计入余额与统计，并随新模板同步。旧库和原总结保持原样。")
+            if (b.conflicts.isNotEmpty() || doubtful.isNotEmpty()) Section("需要核对")
+        }
+        items(b.conflicts,key={it.id}) { doc ->
+            Panel { Line(doc.current.item.label(),"选择版本",describe(doc.current,b,s.mask)) { s.host.open("resolve/${doc.id}","处理冲突",true) } }
+            Gap()
+        }
+        items(doubtful,key={it.id}) { doc ->
+            Panel { Line("创建结果未确认","核对",describe(doc.current,b,s.mask)) { confirm="retry/${doc.id}" } }
+            Gap()
+        }
+    }
+    if (confirm!="") {
+        val retry=confirm.startsWith("retry/")
+        Confirm(if (retry) "已确认 Notion 中没有此记录？" else "断开 Notion 连接？",
+            if (retry) "请先完整同步并检查远端。仅当确认不存在时才允许重新创建，避免出现重复页。"
+            else "将移除本机凭据，继续保留账目。未同步的记录不会上传。",
+            if (retry) "允许重新创建" else "断开",true,{confirm=""}) {
+            val value=confirm;confirm=""
+            if (retry) s.save(close=false) {
+                val current=it.documents.getValue(value.substringAfter('/'))
+                it.replace(current.copy(uncertainCreate=false))
+            } else s.disconnect(value=="legacy")
+        }
+    }
+}
+
+private fun describe(v: Version,b: Book,hide: Boolean): String {
+    val state=if (v.removed) "已删除 · " else ""
+    fun Long.price(currency:String) = if (hide) "•••••• $currency" else "${Money.text(this,currency)} $currency"
+    return state+when(val item=v.item) {
+        is Entry -> {
+            val a=b.accounts.find { it.id==item.account }
+            "${item.date}  ${item.category} · ${a?.name.orEmpty()}  ${item.minor.price(a?.currency ?: b.settings.base)} ${item.note}"
+        }
+        is Plan -> "${item.title} · ${item.frequency.label} ${item.minor.price(item.currency)}"
+        is Account -> "${item.label} · 期初 ${item.opening.price(item.currency)}"
+        is Decision -> "${item.occurrence} ${item.action.name}"
+        is Rate -> "${item.currency} / ${item.base} ${Money.quote(item.quote.rate)}"
+        is Settings -> "${item.base} · ${item.zone} · ${(item.incomeTags+item.expenseTags).joinToString("、")}"
+        is Legacy -> item.title
+    }
+}
+
+@Composable
+fun ResolveSheet(id: String) {
+    val s=app
+    val b=s.current
+    val doc=b.documents[id]
+    val other=doc?.remote
+    Editor("版本核对") {
+        if (other==null) Hint("已处理") else {
+            Hint("核对前沿用上次同步的结果，首次冲突的记录暂不计入统计。")
+            listOf("本机版本" to doc.current,"Notion 版本" to other).forEachIndexed { i,(label,v) ->
+                Gap()
+                Panel { Line(label,detail=describe(v,b,s.mask)) }
+                Gap()
+                Action("保留$label",secondary=true) {
+                    s.save { live ->
+                        require(live.documents[id]==doc) { "记录已更新，请重新核对" }
+                        live.resolveConflict(id,i==0)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ConnectSheet(mode: String) {
+    val s=app
+    val legacy=mode=="legacy"
+    val create=mode=="new"
+    var token by remember { mutableStateOf("") }
+    var link by remember { mutableStateOf("") }
+    var sources by remember { mutableStateOf<List<Source>>(emptyList()) }
+    var source by remember { mutableStateOf("") }
+    var snapshot by remember { mutableStateOf<Snapshot?>(null) }
+    var preview by remember { mutableStateOf<LegacyPreview?>(null) }
+    var issue by remember { mutableStateOf("") }
+    var created by remember { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf(false) }
+    val target=snapshot
+    val history=preview
+    val remote=target?.remote
+    val replaces=remote!=null && remote.settings.bookId!=s.current.settings.bookId
+    fun reset() { sources=emptyList();source="";snapshot=null;preview=null;s.lastError="" }
+    fun inspect() {
+        s.network("正在检查权限与字段") {
+            val api=s.client(token)
+            if (create && created.isBlank()) {
+                val (db,ds)=api.create(link)
+                created=db;source=ds
+                try { api.createViews(db,ds) }
+                catch (_: ConnectionError) { issue="数据库已创建，部分视图未创建，可在 Notion 中补充。" }
+            }
+            if (source.isBlank()) {
+                sources=api.discover(link)
+                if (sources.size==1) source=sources.first().id else return@network
+            }
+            if (legacy) preview=api.inspectLegacy(source)
+            else {
+                val result=api.inspect(created.ifBlank { link },source)
+                result.remote // Validate before displaying or offering to replace the local book.
+                snapshot=result
+            }
+        }
+    }
+    fun enable() {
+        s.network("正在保存连接") {
+            if (history!=null) {
+                require(s.host.saveSecret("legacy",token.trim())) { "无法安全保存令牌" }
+                s.includeLegacy(history)
+                s.notifyUser("已只读接入，旧账待核对")
+            } else {
+                s.connect(requireNotNull(target),token,replaces)
+                s.notifyUser("已连接，正在同步")
+            }
+            token=""
+            s.host.close()
+        }
+    }
+    Editor(when { legacy->"旧库检查";create->"创建模板";else->"连接模板" }) {
+        if (target==null && history==null && !s.busy) {
+            Label("授权个人连接",19,weight=semi,modifier=Modifier.padding(8.dp))
+            Hint("在 Notion 中新建内部连接，将它添加到"+when {
+                create -> "一个空白页面，并允许读取、插入和更新内容。"
+                legacy -> "旧交易库。只需读取权限，应用不会改写原交易和总结库。"
+                else -> "新版数据库，并允许读取、插入和更新内容。"
+            })
+            Panel {
+                Input("内部连接令牌",token,"仅存入本机安全凭据库",secure=true) { token=it;reset() }
+                if (created.isBlank()) {
+                    Rule()
+                    Input(if (create) "空白父页面的链接" else "数据库链接或 ID",link,"https://www.notion.so/…") { link=it;reset() }
+                }
+                if (sources.size>1) {
+                    Rule()
+                    Picker("数据源",source,sources.map { it.id to it.title }) { source=it }
+                }
+            }
+            Gap()
+            Action(if (create && created.isEmpty()) "在此页创建模板" else "只读检查",enabled=token.isNotBlank() && link.isNotBlank()) {
+                if (create && created.isEmpty()) confirmation=true else inspect()
+            }
+            if (create) Hint("创建一个独立数据库，用于存放账户、收支、计划、报价和修订信息。若网络中断，请先在父页面查找已创建的库。")
+        }
+        if (s.busy) Hint(s.progress,palette.blue)
+        if (s.lastError.isNotBlank()) Hint(s.lastError,palette.red)
+        if (created.isNotBlank()) { Hint("已创建数据库，以下 ID 可复制到其他设备。");SelectionContainer { Label(created,14,palette.blue) } }
+        if (issue.isNotBlank()) Hint(issue,palette.orange)
+        if (target!=null) {
+            Section("Notion 账本")
+            if (remote!=null) PreviewPanel(remote) else Hint("空白模板，连接后将上传本机账本。")
+            Section("本机账本")
+            PreviewPanel(s.current)
+            Gap()
+            if (replaces) Hint("这是另一账本。加入将替换本机内容，保留上一份本机副本。可先在设置导出备份。",palette.orange)
+            Action(if (replaces) "加入并替换本机账本" else "确认启用同步",enabled=!s.busy) {
+                if (replaces) confirmation=true else enable()
+            }
+        }
+        if (history!=null) {
+            Section("只读检查结果")
+            Panel {
+                Line("记录总数","${history.rows.size} 笔")
+                Line("缺少日期","${history.rows.count { it.day==null }} 笔")
+                Line("缺少金额","${history.rows.count { it.amount.isBlank() }} 笔")
+                Line("总结关联",history.relations.keys.joinToString("、").ifBlank { "未识别" })
+                Line("识别字段",detail=history.link.fields.keys.joinToString("、"))
+            }
+            Hint("本次先读取旧记录，待你核对日期、账户和收支方向后再入账。")
+            Action("接入并等待核对",enabled=!s.busy) { enable() }
+        }
+    }
+    if (confirmation) Confirm(if (target==null) "在此页面创建新库？" else "替换本机账本？",
+        if (target==null) "只会新建模板，不修改旧库。" else "当前未上传的记录将保留在本机回退副本中。",
+        if (target==null) "创建" else "替换",target!=null,{confirmation=false}) {
+        confirmation=false
+        if (target==null) inspect() else enable()
+    }
+}
+
+@Composable
+fun LegacyReview() {
+    val s=app
+    val b=s.current
+    var accountId by remember { mutableStateOf(b.activeAccounts.first().id) }
+    var type by remember { mutableStateOf("") }
+    var tag by remember { mutableStateOf("") }
+    var month by remember { mutableStateOf("") }
+    var single by remember { mutableStateOf("") }
+    var date by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf(false) }
+    val a=b.account(accountId)
+    val filtered=b.legacy.filter { (tag.isEmpty() || it.tag==tag) && (month.isEmpty() || it.day?.toString()?.take(7)==month) }
+    val rows=filtered.filter { single.isEmpty() || it.id==single }
+    val amount=rows.map { Money.parse(it.amount.removePrefix("-"),a.currency) }
+    val invalid=rows.count { Money.parse(it.amount.removePrefix("-"),a.currency).let { it==null || it==0L } || it.day==null && date.isEmpty() }
+    val changed=rows.count { b.documents.containsKey("import:${it.page}") }
+    Editor("旧账核对") {
+        Panel {
+            Picker("按分类",tag,b.legacy.map { it.tag }.filter { it.isNotEmpty() }.distinct().options(),"全部") { tag=it;single="";date="" }
+            Rule()
+            Picker("按月份",month,b.legacy.mapNotNull { it.day?.toString()?.take(7) }.distinct().options(),"全部") { month=it;single="";date="" }
+            Rule()
+            Picker("逐条核对",single,filtered.map { it.id to "${it.day ?: "缺日期"} · ${it.description.ifBlank { it.title }} · ${it.amount}" },"所选范围全部") {
+                single=it;date=""
+            }
+            Rule()
+            Picker("账户与币种",accountId,b.activeAccounts.choices()) { accountId=it }
+            Rule()
+            Picker("收支方向",type,listOf("支出","收入").options()) { type=it }
+            if (rows.size==1) {
+                Rule()
+                DateLine("发生日期",date.ifBlank { rows.first().day?.toString().orEmpty() }) { date=it }
+            }
+        }
+        Gap()
+        Panel {
+            Line("核对范围","${rows.size} 笔")
+            Line("绝对金额合计",if (s.mask) "••••" else "${Money.text(amount.filterNotNull().sum(),a.currency)} ${a.currency}")
+            rows.take(8).forEach { r -> Rule(); Line(r.description.ifBlank { r.title }.ifBlank { "未命名" },r.amount,"${r.day ?: "无日期"} · ${r.tag}") }
+        }
+        if (invalid>0) Hint("$invalid 笔缺有效金额或日期。可逐条补日期，或在旧库修正后同步。",palette.orange)
+        if (changed>0) Hint("其中 $changed 笔在旧库有更新，确认后将按本次选择覆盖本地原导入记录。",palette.orange)
+        Hint("请先核对原账使用的币种。金额按绝对值录入，收支方向以你的选择为准。")
+        Action("确认 ${rows.size} 笔$type",enabled=rows.isNotEmpty() && type.isNotEmpty() && invalid==0) { confirm=true }
+    }
+    if (confirm) Confirm("确认入账？","将 ${rows.size} 笔记录为 ${a.label} 的$type。","入账",cancel={confirm=false}) {
+        confirm=false
+        s.save(success="已核对 ${rows.size} 笔") {
+            it.importLegacy(rows,a,if (type=="支出") Direction.EXPENSE else Direction.INCOME,date.takeIf { it.isNotBlank() }?.let { LocalDate.parse(it) })
+        }
+    }
+}

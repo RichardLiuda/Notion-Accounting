@@ -14,3 +14,16 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+**/build/
+.kotlin/
+.gradle/
+**/xcuserdata/
+*.xcuserstate
+DerivedData/
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+.env
+.env.*
