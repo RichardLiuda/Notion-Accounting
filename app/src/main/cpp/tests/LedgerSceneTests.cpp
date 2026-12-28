@@ -11,6 +11,7 @@
 #include "UiUi/Controllers/Presentation/SheetPresentationController.h"
 #include "UiUi/Views/Button/Button.h"
 #include "UiUi/Views/LiquidLens/LiquidLensView.h"
+#include "UiUi/Views/ScrollView/ScrollView.h"
 #include "UiUi/Views/SegmentedControl/SegmentedControl.h"
 #include "UiUi/Views/VisualEffectView/VisualEffectView.h"
 #include <algorithm>
@@ -291,6 +292,24 @@ void actionMotion(Scene &s) {
     s.tap("save");
 }
 
+void checkSheetHeader(Scene &s, const std::string &first, const std::string &value = {}) {
+    const auto sheet = s.ledger.root()->presentedViewController();
+    require(sheet != nullptr, "missing editor sheet");
+    const auto origin = sheet->view()->convertDrawnPointToView({0, 0}, s.window);
+    require(origin.has_value(), "missing sheet origin");
+    const auto button = s.node("back").bounds;
+    const auto title = s.node("page").bounds;
+    // UiUi centers the 36pt button inside a 44pt glass platter.
+    constexpr double radius = 22;
+    const double center = button.origin.y + button.size.height / 2;
+    const double above = center - radius - origin->y;
+    const double below = s.node(first, value).bounds.origin.y - center - radius;
+    require(above >= 10 && above <= 15, "sheet top clearance: " + std::to_string(above));
+    require(button.size.height >= 35.9, "sheet navigation button was clipped");
+    require(std::abs(title.origin.y + title.size.height / 2 - center) < 3, "sheet title is off center");
+    require(below >= 14 && below <= 22, "gap between navigation and first row: " + std::to_string(below));
+}
+
 void anchoredChoices(Scene &s) {
     const auto home = quick();
     s.show(home);
@@ -336,6 +355,7 @@ void anchoredChoices(Scene &s) {
     picker.rows[1].title = "长度超过紧凑菜单的可用宽度时，应使用可滚动选择列表";
     s.show(picker);
     require(s.ledger.root()->presentedViewController() != nullptr, "long labels need a full sheet");
+    checkSheetHeader(s, "food");
     s.tap("food");
     s.show(home);
 }
@@ -420,6 +440,7 @@ void stackedPages(Scene &s) {
     auto presentation = s.ledger.root()->presentedViewController()->sheetPresentationController();
     require(presentation && !presentation->prefersGrabberVisible() && presentation->detents().size() == 1,
             "a single-height editor must not advertise a size handle");
+    checkSheetHeader(s, "name");
     s.checkButtonIcon("back");
     s.tap("name");
     s.tap("visible");
@@ -432,10 +453,12 @@ void stackedPages(Scene &s) {
     picker.header.title = "币种";
     picker.rows = {{"line", "CNY", "人民币", "CNY", "", "", "", "tap,plain"}};
     s.show(picker);
+    checkSheetHeader(s, "CNY");
     s.checkButtonIcon("back");
     s.tap("CNY");
     s.tap("back");
     s.show(modal);
+    checkSheetHeader(s, "name");
     s.tap("back");
     s.show(quick());
     s.tap("amount");
@@ -443,6 +466,18 @@ void stackedPages(Scene &s) {
     Scene restored;
     restored.show(picker);
     restored.show(picker);
+    // Android can recreate the native window while the picker is still open.
+    const auto nav = std::dynamic_pointer_cast<NavigationController>(restored.ledger.root());
+    const auto parent = nav->topViewController()->view();
+    require(parent->backgroundColor().components(parent->traitCollection()).alpha > .99,
+            "restored sheet has no backdrop under the status bar");
+    std::shared_ptr<ScrollView> viewport;
+    for (const auto &child : parent->subviews())
+        if (auto scroll = std::dynamic_pointer_cast<ScrollView>(child))
+            viewport = scroll;
+    require(viewport && viewport->bounds().size.height > 0, "restored sheet has no parent viewport");
+    const auto top = viewport->convertPointToView(viewport->bounds().origin, parent);
+    require(top && top->y >= parent->safeAreaInsets().top, "navigation effect overlaps returning content");
     auto sheet =
         std::dynamic_pointer_cast<NavigationController>(restored.ledger.root()->presentedViewController());
     require(sheet && sheet->viewControllers().size() == 1, "restoration pushed a duplicate picker");
@@ -450,7 +485,21 @@ void stackedPages(Scene &s) {
     restored.show(picker);
     require(sheet->isModalInPresentation() && sheet->viewControllers().size() == 2, "picker guard missing");
     restored.show(modal);
+    checkSheetHeader(restored, "name");
     restored.show(quick());
+
+    Page editor{{"page", "detail", "详细记账", "0", "", "", "", "modal", "", {"1", "0"}},
+                {{"segment", "type", "", "0", "", "", "", "tap", "", {"支出", "收入", "转账"}},
+                 {"input", "amount", "金额", "", "CNY", "", "", "tap,decimal", "g"},
+                 {"sticky", "save", "保存", "", "", "", "blue", "tap"}}};
+    editor.scale = 1.5;
+    editor.reduceMotion = true;
+    restored.show(editor);
+    checkSheetHeader(restored, "type", "0");
+    restored.scene->setSafeAreaInsets({44, 0, 390, 0});
+    restored.advance(60);
+    checkSheetHeader(restored, "type", "0");
+    restored.tap("back");
 }
 
 void periods(Scene &s) {

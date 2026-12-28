@@ -16,8 +16,12 @@ internal class RenderLoop(
     private val scene: GlassBridge,
     private val requestFrame: () -> Unit,
 ) : UiUiHostView.HostDelegate {
-    private val worker = HandlerThread("Notion.UiUi").apply { start() }
-    private val queue = Handler(worker.looper)
+    private companion object {
+        // Activity recreation can overlap destruction of the previous Vulkan device. Keep
+        // teardown and the next surface attachment on one FIFO, without retaining an Activity.
+        val queue = Handler(HandlerThread("Notion.UiUi").apply { start() }.looper)
+    }
+
     private val ui = Handler(Looper.getMainLooper())
     private var native = 0L
     @Volatile private var closed = false
@@ -49,7 +53,6 @@ internal class RenderLoop(
                 destroy(native)
             }
             native = 0
-            worker.quitSafely()
         }
     }
 

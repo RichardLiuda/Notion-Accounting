@@ -50,7 +50,7 @@ iOS 使用 Keychain，Android 使用 Keystore 保护本机加密令牌的密钥�
 1. 在当年编译 v1.0 的 Windows 账户下按 Win + R，输入 `%USERPROFILE%\.android`，查找 `debug.keystore`。macOS 默认位置为 `~/.android/debug.keystore`。如果设置过自定义目录，在原构建环境查看 [Android Studio 的 signingReport](https://developer.android.com/studio/publish/app-signing) 中的 `Store` 路径。
 2. 将原文件单独保存到本机可信目录，例如 `~/.android/notion-accounting-v1/debug.keystore`，保留原始备份。不要替换本机现有的默认密钥。项目源码和编译生成的 APK 一般不包含签名私钥。
 3. 在 Mac 的项目根目录执行 `./tools/sign-android-v1-update.sh "$HOME/.android/notion-accounting-v1/debug.keystore"`。脚本只接受与上面公开指纹匹配的证书，构建并校验版本、包名、签名和文件对齐。若因别名或口令与 Android 默认值不同而无法读取，可在本机安全环境中设置 `NOTION_V1_KEY_ALIAS`、`NOTION_V1_STORE_PASSWORD` 和 `NOTION_V1_KEY_PASSWORD`，避免把口令写进脚本、聊天或仓库。
-4. 用生成的 `build/delivery/Notion-Accounting-2.2.1-upgrade.apk` 直接安装，看到系统提示「更新」再确认。安装后可按下一节检查旧连接。应用保留旧安装的私有目录，Notion 里的历史交易仍需只读接入和核对。原机若只使用内置配置，可从旧工程 ZIP 或 1.0 APK 读取，也可手动重填。
+4. 用生成的 `build/delivery/Notion-Accounting-2.2.2-upgrade.apk` 直接安装，看到系统提示「更新」再确认。安装后可按下一节检查旧连接。应用保留旧安装的私有目录，Notion 里的历史交易仍需只读接入和核对。原机若只使用内置配置，可从旧工程 ZIP 或 1.0 APK 读取，也可手动重填。
 
 若手机上的旧应用并非 GitHub 发布版，可能需要该安装渠道自己的原签名。缺少匹配密钥时，使用独立包名的并行体验版即可保留旧版。两者无法直接相互读取本地设置。
 
@@ -72,7 +72,7 @@ iOS 使用 Keychain，Android 使用 Keystore 保护本机加密令牌的密钥�
 
 **如果 1.0 是自行编译的**，旧项目会优先使用「设置」里保存的值，缺项再取构建时写入的常量。只使用内置连接时，手机里可能从未单独保存令牌。直接覆盖安装会替换应用代码，旧包中的常量不会转成新版偏好。相同版本号的不同构建也可能使用不同配置。
 
-Android 2.2.1 支持在手机上从这类备份恢复。请保留应用和本机数据，妥善保管备份。旧包可能含有可用的连接令牌，避免上传到公开位置或转给他人。
+从 Android 版 2.2.1 起，可以在手机上从这类备份恢复。请保留应用和本机数据，妥善保管备份。旧包可能含有可用的连接令牌，避免上传到公开位置或转给他人。
 
 1. 把自己的旧工程 ZIP 或 1.0 APK 通过可信方式放到手机的本地目录。打开「设置 → Notion 同步 → 只读接入旧库 → 从 1.0 备份读取」。可以开飞行模式操作。
 2. 在系统文件选择器里选文件。选工程 ZIP 时不必提前解压。应用只检查工程内两个已知构建目录中的旧包，核对原包名、版本和签名。不会安装或运行它。若多份包均有可用配置，请单独选择你要恢复的那份 APK。若发布包没有内置连接，可以试试 `app/build/intermediates/apk/debug/app-debug.apk`。

@@ -73,6 +73,14 @@ bool standalone(const Row &row) {
            row.has("amount");
 }
 
+bool isOverlay(const Row &header) {
+    return header.extras.size() > 1 && number(header.extras[1]) > 0;
+}
+
+bool usesSheet(const Row &header) {
+    return header.has("modal") || isOverlay(header);
+}
+
 struct Block {
     std::vector<Row> rows;
     std::vector<Cell> cells;
@@ -184,6 +192,8 @@ struct Block {
 class Body final : public View, public ScrollViewDelegate {
   public:
     void install(const std::shared_ptr<Body> &self) {
+        // Android may recreate the window on a sheet before its parent has a page.
+        setBackgroundColor(Color::systemGroupedBackground());
         scroll_ = std::make_shared<ScrollView>();
         scroll_->setDelegate(self);
         scroll_->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
@@ -224,6 +234,12 @@ class Body final : public View, public ScrollViewDelegate {
                   page.highContrast,
                   page.reduceMotion,
                   atRoot && page.header.has("quick")};
+        // UiUi already leaves 10 points below the 44-point navigation platter.
+        const double topPadding = style_.quick ? 23 : (usesSheet(page.header) ? 8 : 16);
+        if (topPadding_ != topPadding) {
+            topPadding_ = topPadding;
+            needsMeasure_ = true;
+        }
         route_ = page.header.key;
         tab_ = page.header.index();
         setBackgroundColor(style_.canvas());
@@ -370,12 +386,19 @@ class Body final : public View, public ScrollViewDelegate {
     void layoutSubviews() override {
         View::layoutSubviews();
         const auto b = bounds();
-        if (b.size.width < 1 || b.size.height < 1 || !style_.glyphs)
+        if (b.size.width < 1 || b.size.height < 1)
             return;
-        layingOut_ = true;
         const auto safe = safeAreaInsets();
         const double w = std::max(1., b.size.width - safe.left - safe.right);
         const double h = std::max(1., b.size.height - safe.top - safe.bottom);
+        // UiUi measures the scroll edge before binding the returning screen.
+        // Even an empty parent needs a viewport below the navigation bar.
+        layingOut_ = true;
+        scroll_->setFrame({safe.left, safe.top, w, h});
+        if (!style_.glyphs) {
+            layingOut_ = false;
+            return;
+        }
         const auto center = safe.left + w / 2;
         const double gutter = w > 360 ? 17 : 14;
         const auto width = std::max(1., std::min(w - 2 * gutter, 640.));
@@ -411,7 +434,6 @@ class Body final : public View, public ScrollViewDelegate {
             }
         }
         viewport_ = std::max(1., floor - safe.top);
-        scroll_->setFrame({safe.left, safe.top, w, h});
         if (needsMeasure_ || width != layoutWidth_ || scrollWidth_ != w)
             plan(width, w);
         const double padding = std::max(0., h - viewport_);
@@ -470,7 +492,7 @@ class Body final : public View, public ScrollViewDelegate {
         auto old = std::move(groups_);
         groups_.clear();
         const bool resized = w != layoutWidth_;
-        double y = style_.quick ? 23 : 16;
+        double y = topPadding_;
         for (size_t i = 0; i < rows_.size();) {
             const auto &r = rows_[i];
             const auto width = w;
@@ -547,7 +569,7 @@ class Body final : public View, public ScrollViewDelegate {
     bool layingOut_ = false, fillTabs_ = false, needsMeasure_ = true, reveal_ = false;
     std::optional<double> restoreOffset_;
     std::array<double, 4> offsets_{};
-    double layoutWidth_ = 0, scrollWidth_ = 0, contentHeight_ = 0, viewport_ = 0;
+    double topPadding_ = 0, layoutWidth_ = 0, scrollWidth_ = 0, contentHeight_ = 0, viewport_ = 0;
     std::vector<Row> rows_;
     std::vector<Block> groups_;
     std::shared_ptr<ScrollView> scroll_;
@@ -701,10 +723,6 @@ int depth(const Row &header) {
     return header.extras.empty() ? (header.has("root") ? 0 : 1) : std::max(0, number(header.extras[0]));
 }
 
-bool isOverlay(const Row &header) {
-    return header.extras.size() > 1 && number(header.extras[1]) > 0;
-}
-
 using Navigation = std::shared_ptr<NavigationController>;
 } // namespace
 
@@ -782,7 +800,7 @@ class GlassLedger::State final : public NavigationControllerDelegate,
         const auto &header = pending->header;
         const bool overlay = isOverlay(header);
         const bool modal = header.has("modal");
-        const bool wantsSheet = modal || overlay;
+        const bool wantsSheet = usesSheet(header);
         const bool animated = !pending->reduceMotion;
         // Prevent a sheet drag from skipping the draft confirmation (or a
         // pending write). The close button still goes through the Kotlin guard.
@@ -821,6 +839,8 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             standaloneOverlay = overlay;
             sheet->setModalInPresentation(guarded);
             sheet->setModalPresentationStyle(PresentationStyle::PageSheet);
+            // Inset the entire stack so the title, glass and hit areas move together.
+            sheet->setAdditionalSafeAreaInsets({12, 0, 0, 0});
             current()->bind(*pending, false, true);
             if (auto presentation = sheet->sheetPresentationController()) {
                 // A single-height editor closes with the real navigation item or a swipe.

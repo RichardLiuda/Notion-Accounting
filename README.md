@@ -8,7 +8,7 @@
 
 截图取自模拟器，使用虚构账目。iPhone 和 Android 手机按竖屏设计。桌面端暂缓。
 
-### Android 2.2.1 找回 1.0 的内置连接
+### 在 Android 上找回 1.0 的内置连接
 
 如果覆盖更新后四项都显示「未找到」，请保留原应用和本地数据。在「设置 → Notion 同步 → 只读接入旧库」点「从 1.0 备份读取」，从手机本地选择自己的旧工程 ZIP 或 1.0 APK。先看四项检测结果，再决定是否填入。只有主动发起检查才会使用备份里的连接访问 Notion，确认接入后才会保存。详见[离线恢复说明](docs/Notion-接入与迁移.md#android-v1-backup)。
 
@@ -85,7 +85,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 | 用途 | 构建方法 | 安装效果 |
 | --- | --- | --- |
-| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.2.1-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.2.2-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
 | 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion Accounting Preview」，数据独立 |
 | 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
 

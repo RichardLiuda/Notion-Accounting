@@ -145,6 +145,48 @@ class WindowFlowTest {
     }
 
     @Test
+    fun recreatedSheetKeepsItsHeaderAndReturnsToReadableQuickEntry() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            var native = false
+            scenario.onActivity { native = it.window.decorView.nativeSurface() }
+            org.junit.Assume.assumeTrue("Requires a UiUi surface", native)
+            val income = await("收入", true)
+            tap("详细记账")
+            val close = await("关闭", true)
+            val first = await("转账", true)
+            repeat(2) {
+                scenario.recreate()
+                assertEquals(close, await("关闭", true))
+                assertEquals(first, await("转账", true))
+            }
+            tap("关闭")
+            await("记一笔支出")
+            assertEquals(income, await("收入", true))
+            // Accessibility still sees the label when a stale navigation blur covers it.
+            // Sample only the center of the label on the disposable quick-entry screen.
+            income.inset(income.width() / 4, income.height() / 4)
+            waitFor("readable income label after sheet dismissal") {
+                if (automation.rootInActiveWindow?.packageName?.toString() != target)
+                    return@waitFor false
+                val image = automation.takeScreenshot() ?: return@waitFor false
+                try {
+                    var low = 255
+                    var high = 0
+                    for (y in income.top until income.bottom) for (x in income.left until income.right) {
+                        val level = android.graphics.Color.green(image.getPixel(x, y))
+                        low = minOf(low, level)
+                        high = maxOf(high, level)
+                    }
+                    high - low > 80
+                } finally {
+                    image.recycle()
+                }
+            }
+        }
+    }
+
+    @Test
     fun nativeTapImeSaveAndTabs() {
         ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
             await("记一笔支出")
