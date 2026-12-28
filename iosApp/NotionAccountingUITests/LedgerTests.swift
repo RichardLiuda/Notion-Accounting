@@ -14,7 +14,8 @@ final class LedgerTests: XCTestCase {
         }
         app.launch()
         if !name.contains("testAndroidBackup") {
-            XCTAssertTrue(app.buttons["new-entry"].waitForExistence(timeout: 20))
+            XCTAssertTrue(app.buttons["open-accounts"].waitForExistence(timeout: 20))
+            expect("记一笔支出")
         }
     }
 
@@ -37,27 +38,49 @@ final class LedgerTests: XCTestCase {
         add(image)
     }
 
+    private func tab(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        let button = app.tabBars.buttons[title]
+        XCTAssertTrue(button.waitForExistence(timeout: 8), "找不到标签 " + title, file: file, line: line)
+        button.tap()
+    }
+
+    private func homeShortcut(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) {
+        let button = app.buttons[identifier]
+        XCTAssertTrue(button.waitForExistence(timeout: 8), "找不到首页快捷入口", file: file, line: line)
+        button.tap()
+    }
+
+    private func backTo(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8), "返回 " + title, file: file, line: line)
+    }
+
     func testIncomePersistsAndCancelIsSafe() throws {
-        XCTAssertTrue(item("从第一笔开始").waitForExistence(timeout: 12))
-        capture("流水起始页")
-        app.buttons["new-entry"].tap()
+        capture("添加交易首页")
         tap("收入")
-        let input = app.textViews.matching(NSPredicate(format: "label BEGINSWITH %@", "金额")).firstMatch
-        XCTAssertTrue(input.waitForExistence(timeout: 6))
-        input.tap()
-        input.typeText("4321.09")
+        expect("记一笔收入")
+        type("金额", "4321.09")
         capture("切换到收入后输入")
-        tap("保存")
-        XCTAssertTrue(item("4,321.09").waitForExistence(timeout: 8))
+        tap("记一笔收入")
+        expect("记一笔支出")
+        tab("记录")
+        expect("4,321.09")
         app.terminate()
         app.launch()
-        XCTAssertTrue(item("4,321.09").waitForExistence(timeout: 14))
+        expect("记一笔支出")
+        tab("记录")
+        expect("4,321.09")
         capture("重启后的收入")
         app.buttons["new-entry"].tap()
         tap("取消")
         XCTAssertTrue(item("取消").waitForNonExistence(timeout: 5))
         XCTAssertFalse(item("保留这次输入？").exists)
-        XCTAssertTrue(item("4,321.09").waitForExistence(timeout: 8))
+        expect("4,321.09")
+        tab("添加")
+        type("金额", "21.00")
+        tap("记一笔支出")
+        tab("记录")
+        expect("4,300.09")
     }
 
     private func type(_ label: String, _ value: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -72,8 +95,7 @@ final class LedgerTests: XCTestCase {
     }
 
     func testSalaryAndCurrencyTransfer() {
-        expect("从第一笔开始")
-        app.tabBars.buttons["账户"].tap()
+        homeShortcut("open-accounts")
         tap("添加账户")
         type("账户名称", "Dollar")
         tap("币种")
@@ -85,9 +107,10 @@ final class LedgerTests: XCTestCase {
         type("1 USD =", "7.20")
         tap("保存")
         expect("7.2 CNY")
-        app.navigationBars.buttons.firstMatch.tap()
+        backTo("账户")
+        backTo("添加交易")
 
-        app.tabBars.buttons["计划"].tap()
+        homeShortcut("open-plans")
         tap("添加周期收入")
         type("每期预计金额", "1000")
         tap("保存")
@@ -97,7 +120,8 @@ final class LedgerTests: XCTestCase {
         tap("确认")
         expect("未来一年")
         XCTAssertTrue(item("今天").waitForNonExistence(timeout: 5))
-        app.tabBars.buttons["账户"].tap()
+        backTo("添加交易")
+        homeShortcut("open-accounts")
         expect("1,000.00 USD")
         tap("转账与换汇")
         type("金额", "100")
@@ -111,13 +135,15 @@ final class LedgerTests: XCTestCase {
         expect("718.00 CNY")
         expect("7,190.80")
         capture("外币与本币余额")
-        app.tabBars.buttons["统计"].tap()
+        tab("统计")
         expect("7,192.80")
         expect("7,200.00")
         expect("7.20")
         capture("收支与手续费")
         app.terminate()
         app.launch()
+        expect("记一笔支出")
+        tab("统计")
         expect("7,192.80")
     }
 
@@ -129,26 +155,37 @@ final class LedgerTests: XCTestCase {
         tap("用此备份替换本机账本")
         tap("替换")
         XCTAssertTrue(item("恢复预览").waitForNonExistence(timeout: 10))
-        app.tabBars.buttons["账户"].tap()
+        homeShortcut("open-accounts")
         expect("899.00 USD")
         expect("718.00 CNY")
         capture("Android 备份在 iPhone 恢复")
-        app.tabBars.buttons["流水"].tap()
-        app.buttons["open-settings"].tap()
+        tab("设置")
         tap("最近删除")
         expect("4,321.09 CNY")
     }
 
     func testExampleNavigation() {
+        tab("记录")
+        expect("从第一笔开始")
         tap("体验示例账本")
-        XCTAssertTrue(item("退出体验").waitForExistence(timeout: 8))
-        capture("示例流水")
-        for title in ["账户", "计划", "统计", "流水"] {
-            app.tabBars.buttons[title].tap()
+        expect("退出体验")
+        capture("示例快速记账")
+        for (identifier, title) in [("open-accounts", "账户"), ("open-plans", "计划")] {
+            homeShortcut(identifier)
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 6))
+            capture(title)
+            backTo("添加交易")
+        }
+        for title in ["统计", "设置", "记录"] {
+            tab(title)
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 6))
             capture(title)
         }
+        expect("11,571.30")
+        tab("添加")
         tap("退出体验")
-        XCTAssertTrue(item("从第一笔开始").waitForExistence(timeout: 6))
+        XCTAssertTrue(item("退出体验").waitForNonExistence(timeout: 6))
+        tab("记录")
+        expect("从第一笔开始")
     }
 }

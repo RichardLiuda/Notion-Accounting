@@ -319,7 +319,7 @@ fun LedgerPage() {
                         accent = palette.orange,
                         valueColor = palette.blue,
                     ) {
-                        if (count > 1) s.host.select(2)
+                        if (count > 1) s.host.open(Pages.PLANS, "计划", false)
                         else if (next != null) s.host.open("receive/${next.key}", "确认到账", true)
                         else s.host.open("post/${pending.first().id}", "确认到账", true)
                     }
@@ -349,7 +349,7 @@ fun LedgerPage() {
                             Gap(7)
                             Label("离线也能记账，稍后可连接你的 Notion。", 15, palette.secondary)
                             Gap(19)
-                            Action("记一笔", icon = Symbol.Plus) { s.host.open("add", "记一笔", true) }
+                            Action("记一笔", icon = Symbol.Plus) { s.host.select(0) }
                             Gap(4)
                             Row(
                                 Modifier.fillMaxWidth(),
@@ -371,8 +371,7 @@ fun LedgerPage() {
                         "轻点右上角的加号记录收支。",
                         if (current) "记一笔" else "返回本月",
                     ) {
-                        if (current) s.host.open("add", "记一笔", true)
-                        else s.month = s.day.monthStart()
+                        if (current) s.host.select(0) else s.month = s.day.monthStart()
                     }
             }
         transactions(rows, s, b)

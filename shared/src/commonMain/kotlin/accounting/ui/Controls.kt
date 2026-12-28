@@ -29,7 +29,9 @@ class Form(
     private val session: LedgerSession,
 ) {
     private val values =
-        mutableStateMapOf<String, String>().apply { putAll(session.drafts[route] ?: initial) }
+        mutableStateMapOf<String, String>().apply {
+            putAll(initial + session.drafts[route].orEmpty())
+        }
     val dirty
         get() = initial.size != values.size || initial.any { (key, value) -> values[key] != value }
 

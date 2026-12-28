@@ -1,0 +1,490 @@
+package com.RichardLiu.notionaccounting
+
+import accounting.ui.Symbol
+import android.content.res.Configuration
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.*
+import android.view.accessibility.AccessibilityManager
+import android.widget.FrameLayout
+import androidx.activity.OnBackPressedCallback
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
+import androidx.core.view.*
+import java.util.concurrent.atomic.AtomicBoolean
+import me.ktiays.uiui.UiUiHostView
+
+/**
+ * One UiUi WindowScene per Android window. Android views live on the main thread and UiUi on the
+ * renderer.
+ */
+internal class GlassBridge(
+    private val activity: MainActivity,
+    private val model: MobileModel,
+) : UiUiHostView.HostDelegate {
+    companion object {
+        private val available by lazy {
+            try {
+                System.loadLibrary("notion_ui")
+                true
+            } catch (_: UnsatisfiedLinkError) {
+                false
+            }
+        }
+    }
+
+    val container = FrameLayout(activity)
+    private val loop = RenderLoop(this, ::redraw)
+
+    private fun redraw() {
+        if (!closed) host.scheduleFrame()
+    }
+
+    private val host =
+        object : UiUiHostView(activity, loop) {
+            override fun scheduleFrame() {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    if (!closed) super.scheduleFrame()
+                } else main.post { redraw() }
+            }
+
+            override fun setDrawsPointer(draws: Boolean) {
+                main.post { if (!closed) super.setDrawsPointer(draws) }
+            }
+
+            override fun performUiUiHaptic(kind: Int, intensity: Double) {
+                main.post { if (!closed) super.performUiUiHaptic(kind, intensity) }
+            }
+
+            override fun dispatchHoverEvent(event: MotionEvent) =
+                accessibility.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
+
+            override fun dispatchKeyEvent(event: KeyEvent) =
+                accessibility.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+
+            override fun onFocusChanged(gain: Boolean, direction: Int, previous: Rect?) {
+                super.onFocusChanged(gain, direction, previous)
+                if (started) accessibility.onFocusChanged(gain, direction, previous)
+            }
+        }
+
+    private val accessibility: GlassAccessibility = GlassAccessibility(host, this)
+    private val editor = GlassInput(container, this)
+    private val main = Handler(Looper.getMainLooper())
+    private val scheduled = AtomicBoolean()
+    private var started = false
+    @Volatile private var closed = false
+    @Volatile private var focusedKey = ""
+    private var visibleNodes: Array<Array<String>> = emptyArray()
+    private var fieldBounds: Pair<String, Rect>? = null
+    private var lastRead = 0.0
+    // Only the render thread mutates this id. It travels with each hit-test snapshot.
+    private var renderSurface = 0L
+    private val appAccessibility = activity.getSystemService(AccessibilityManager::class.java)
+
+    fun keyboardInset() = imeBottom
+
+    private var imeBottom = 0
+    private var darkMode = false
+    private var barStyle = 0
+    private var rendering = false
+    @Volatile
+    var page: GlassPage? = null
+        private set
+
+    private val back =
+        object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                navigateBack()
+            }
+        }
+    private val observer = SnapshotStateObserver { action ->
+        main.post { if (!closed) action() }
+    }
+    private val apply = Runnable {
+        scheduled.set(false)
+        Snapshot.sendApplyNotifications()
+    }
+    private val writes = Snapshot.registerGlobalWriteObserver {
+        if (!closed && scheduled.compareAndSet(false, true)) main.post(apply)
+    }
+    private var drawPending = false
+    private val changed: (Any) -> Unit = {
+        if (!drawPending && !closed) {
+            drawPending = true
+            host.postOnAnimation {
+                drawPending = false
+                if (!closed) render()
+            }
+        }
+    }
+
+    fun start() {
+        if (!available) {
+            onSurfaceFailure()
+            return
+        }
+        loop.start { create(host) }
+        started = true
+        activity.onBackPressedDispatcher.addCallback(activity, back)
+        ViewCompat.setAccessibilityDelegate(host, accessibility)
+        // Avoid the platform applying a 12% focus tint to the entire surface after IME dismissal.
+        host.defaultFocusHighlightEnabled = false
+        host.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        ViewCompat.setOnApplyWindowInsetsListener(container) { _, insets ->
+            val bottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            if (bottom != imeBottom) {
+                val showing = imeBottom > 0
+                imeBottom = bottom
+                if (bottom == 0 && showing) editor.end(false)
+                host.pushEnvironment()
+                host.scheduleFrame()
+            }
+            insets
+        }
+        // The delegate owns the actual native pointer on its own thread.
+        host.nativeHandle = 1L
+        observer.start()
+        render()
+        container.addView(host, 0, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    fun resume() {
+        if (!started) return
+        host.pushEnvironment()
+        host.requestApplyInsets()
+        render()
+    }
+
+    fun close() {
+        closed = true
+        started = false
+        writes.dispose()
+        observer.stop()
+        observer.clear()
+        main.removeCallbacksAndMessages(null)
+        editor.end(false)
+        back.remove()
+        host.nativeHandle = 0
+        loop.close(::destroy)
+        visibleNodes = emptyArray()
+        page = null
+    }
+
+    fun trimMemory() {
+        loop.submit(::trim)
+    }
+
+    private fun render() {
+        if (closed || !started || rendering) return
+        rendering = true
+        try {
+            observer.observeReads(this, changed) {
+                val presenter = model.presenter
+                val current = presenter.render()
+                val rows = presenter.frame(current)
+                val systemDark =
+                    (activity.resources.configuration.uiMode and
+                        Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+                darkMode = presenter.dark(systemDark)
+                val fontScale = activity.resources.configuration.fontScale
+                val reduced =
+                    Settings.Global.getFloat(
+                        activity.contentResolver,
+                        Settings.Global.ANIMATOR_DURATION_SCALE,
+                        1f,
+                    ) == 0f
+                val contrast =
+                    Settings.Secure.getInt(
+                        activity.contentResolver,
+                        "high_text_contrast_enabled",
+                        0,
+                    ) > 0
+                if (
+                    current.route != page?.route ||
+                        editor.key?.let { it !in current.inputs } == true
+                )
+                    editor.end()
+                val surfaceId = current.surfaceId
+                if (surfaceId != page?.surfaceId) visibleNodes = emptyArray()
+                page = current
+                updateBack()
+                val secure =
+                    current.route.startsWith("connect/") ||
+                        current.rows.any { it[0] == "input" && "secure" in it[7] }
+                if (secure) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                val dark = darkMode
+                loop.submit {
+                    update(it, rows, dark, fontScale, reduced, contrast)
+                    renderSurface = surfaceId
+                }
+                host.scheduleFrame()
+                accessibility.changed()
+                systemBars()
+            }
+            // The first write to a state object created during a render is observable only after
+            // this boundary. This host has no Compose Recomposer to publish it on our behalf.
+            Snapshot.notifyObjectsInitialized()
+        } finally {
+            rendering = false
+        }
+    }
+
+    private fun updateBack() {
+        back.isEnabled =
+            editor.key != null ||
+                model.modal != null ||
+                model.stack.isNotEmpty() ||
+                page?.back != null ||
+                model.tab != 0
+    }
+
+    private fun navigateBack() {
+        if (
+            model.session.saving ||
+                model.session.busy && page?.route?.startsWith("connect/") == true
+        )
+            return
+        if (editor.key != null) {
+            editor.end()
+            return
+        }
+        val intercept = page?.back
+        when {
+            intercept != null -> intercept()
+            model.modal != null || model.stack.isNotEmpty() -> model.close()
+            model.tab != 0 -> model.select(0)
+        }
+    }
+
+    fun onEvent(key: String, value: String, x: Float, y: Float, w: Float, h: Float) {
+        val original = page ?: return
+        main.post {
+            if (
+                !started ||
+                    closed ||
+                    original.surfaceId != page?.surfaceId ||
+                    original.title != page?.title
+            )
+                return@post
+            if (key == "back") editor.end()
+            dispatch(key, value, Rect(x.toInt(), y.toInt(), (x + w).toInt(), (y + h).toInt()))
+        }
+    }
+
+    fun dispatch(key: String, value: String, bounds: Rect): Boolean {
+        if (closed || !started) return false
+        val current = page ?: return false
+        when (key) {
+            "back" -> navigateBack()
+            "tab" -> {
+                editor.end()
+                if (model.modal == null) model.select(value.toIntOrNull() ?: return false)
+            }
+            in current.inputs -> {
+                val row = current.rows.firstOrNull { it[1] == key } ?: return false
+                editor.show(row, current.inputs.getValue(key), darkMode, bounds)
+            }
+            else -> {
+                val action = current.events[key] ?: return false
+                editor.end()
+                guarded { action(value) }
+            }
+        }
+        changed(this)
+        return true
+    }
+
+    private inline fun guarded(action: () -> Unit) {
+        try {
+            action()
+        } catch (e: IllegalArgumentException) {
+            val message =
+                e.message?.takeIf { msg ->
+                    msg.length < 120 && msg.any { it in '一'..'龥' }
+                } ?: "请检查填写的内容"
+            model.session.notifyUser(message)
+        }
+    }
+
+    fun change(key: String, value: String) {
+        val action = page?.events?.get(key) ?: return
+        guarded { action(value) }
+        changed(this)
+    }
+
+    fun editFocus(key: String) {
+        if (!started || closed) return
+        focusedKey = key
+        fieldBounds = null
+        loop.submit { focus(it, key) }
+        updateBack()
+        host.scheduleFrame()
+        accessibility.changed()
+    }
+
+    fun inputBounds(key: String): Rect? {
+        return fieldBounds?.takeIf { it.first == key }?.second
+    }
+
+    fun inspection() = visibleNodes
+
+    fun editing(key: String) = key == editor.key
+
+    fun scrollByPage(forward: Boolean): Boolean {
+        if (!started) return false
+        loop.submit { scroll(it, forward) }
+        host.scheduleFrame()
+        return true
+    }
+
+    fun glyph(name: String): String =
+        Symbol.entries.find { it.name.equals(name, true) }?.path.orEmpty()
+
+    fun onSurfaceFailure() {
+        main.post { if (!closed) activity.rendererFailed() }
+    }
+
+    override fun onTick(nativeHandle: Long, frameTimeSeconds: Double): Boolean {
+        val surfaceId = renderSurface
+        val ongoing = tick(nativeHandle, frameTimeSeconds)
+        val id = focusedKey
+        val geometry = if (id.isNotEmpty()) textRect(nativeHandle, id) else null
+        val updateNodes =
+            !ongoing || frameTimeSeconds - lastRead >= .2 && appAccessibility.isEnabled
+        val targets = if (updateNodes) nodes(nativeHandle) else null
+        if (updateNodes) lastRead = frameTimeSeconds
+        if (geometry != null || targets != null)
+            main.post {
+                if (closed || page?.surfaceId != surfaceId) return@post
+                if (geometry != null && id == focusedKey) {
+                    val r = geometry
+                    fieldBounds =
+                        if (r.size < 4 || r[2] <= 0 || r[3] <= 0) null
+                        else id to Rect(r[0], r[1], r[0] + r[2], r[1] + r[3])
+                    editor.reposition()
+                }
+                if (targets != null) {
+                    visibleNodes = targets
+                    accessibility.changed()
+                }
+            }
+        return ongoing
+    }
+
+    override fun onUpdateEnvironment(
+        nativeHandle: Long,
+        density: Double,
+        dark: Boolean,
+        rtl: Boolean,
+        top: Double,
+        left: Double,
+        bottom: Double,
+        right: Double,
+        radius: Double,
+    ) {
+        environment(nativeHandle, density, dark, rtl, top, left, bottom, right, radius)
+    }
+
+    override fun onStatusBarStyleChanged(style: Int) {
+        barStyle = style
+        systemBars()
+    }
+
+    private fun systemBars() {
+        val light =
+            when (barStyle) {
+                1 -> false
+                2 -> true
+                else -> !darkMode
+            }
+        WindowCompat.getInsetsController(activity.window, container).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
+
+    override fun onHomeIndicatorAutoHiddenChanged(hidden: Boolean) {
+        val controller = WindowCompat.getInsetsController(activity.window, container)
+        if (hidden) controller.hide(WindowInsetsCompat.Type.navigationBars())
+        else controller.show(WindowInsetsCompat.Type.navigationBars())
+    }
+
+    private external fun create(view: UiUiHostView): Long
+
+    private external fun destroy(handle: Long)
+
+    private external fun trim(handle: Long)
+
+    private external fun update(
+        handle: Long,
+        rows: Array<Array<String>>,
+        dark: Boolean,
+        fontScale: Float,
+        reduce: Boolean,
+        contrast: Boolean,
+    )
+
+    private external fun nodes(handle: Long): Array<Array<String>>
+
+    private external fun scroll(handle: Long, forward: Boolean): Boolean
+
+    private external fun focus(handle: Long, key: String)
+
+    private external fun textRect(handle: Long, key: String): IntArray
+
+    private external fun tick(handle: Long, seconds: Double): Boolean
+
+    private external fun environment(
+        handle: Long,
+        density: Double,
+        dark: Boolean,
+        rtl: Boolean,
+        top: Double,
+        left: Double,
+        bottom: Double,
+        right: Double,
+        radius: Double,
+    )
+
+    external override fun onAttachSurface(nativeHandle: Long, surface: Surface, w: Int, h: Int)
+
+    external override fun onResizeSurface(nativeHandle: Long, w: Int, h: Int)
+
+    external override fun onDetachSurface(nativeHandle: Long)
+
+    external override fun onPointerEvent(
+        handle: Long,
+        phase: Int,
+        id: Int,
+        kind: Int,
+        x: Double,
+        y: Double,
+        pressure: Double,
+        buttons: Int,
+        modifiers: Int,
+        time: Double,
+    )
+
+    external override fun onHoverEvent(
+        handle: Long,
+        x: Double,
+        y: Double,
+        exited: Boolean,
+        modifiers: Int,
+        time: Double,
+    )
+
+    external override fun onScrollWheelEvent(
+        handle: Long,
+        x: Double,
+        y: Double,
+        dx: Double,
+        dy: Double,
+        modifiers: Int,
+        time: Double,
+    )
+}

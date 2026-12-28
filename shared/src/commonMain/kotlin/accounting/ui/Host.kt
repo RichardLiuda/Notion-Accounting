@@ -14,6 +14,8 @@ interface MobileHost {
 
     fun theme(value: String)
 
+    fun openNotionConnections()
+
     fun previousDatabase(): String?
 
     fun previousSummary(weekly: Boolean): Boolean
@@ -48,10 +50,12 @@ fun Book.reminders(from: LocalDate, epoch: Long = Clock.System.now().epochSecond
 }
 
 object Pages {
+    const val QUICK = "quick"
+    const val SETTINGS = "settings"
     const val BOOK = "book"
     const val ACCOUNTS = "accounts"
     const val PLANS = "plans"
     const val REPORT = "report"
-    val roots = listOf(BOOK, ACCOUNTS, PLANS, REPORT)
-    val titles = listOf("流水", "账户", "计划", "统计")
+    val roots = listOf(QUICK, REPORT, BOOK, SETTINGS)
+    val titles = listOf("添加", "统计", "记录", "设置")
 }

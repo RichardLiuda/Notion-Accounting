@@ -1,0 +1,197 @@
+package com.RichardLiu.notionaccounting
+
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import me.ktiays.uiui.UiUiHostView
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Drive the actual Android window. Presenter tests alone cannot catch missed first writes, a stuck
+ * Vulkan swapchain, keyboard occlusion or an invalid glass capture in a tab.
+ */
+@RunWith(AndroidJUnit4::class)
+class WindowFlowTest {
+    private val runner
+        get() = InstrumentationRegistry.getInstrumentation()
+
+    private val automation
+        get() = runner.uiAutomation
+
+    private val target
+        get() = runner.targetContext.packageName
+
+    private fun find(
+        root: AccessibilityNodeInfo?,
+        label: String,
+        enabled: Boolean,
+    ): AccessibilityNodeInfo? {
+        if (root == null || root.packageName?.toString() != target) return null
+        val matches =
+            root.text?.toString()?.substringBefore("，") == label ||
+                root.contentDescription?.toString() == label
+        if (matches && root.isVisibleToUser && (!enabled || root.isEnabled)) return root
+        for (i in 0 until root.childCount) find(root.getChild(i), label, enabled)?.let {
+            return it
+        }
+        return null
+    }
+
+    private fun waitFor(description: String, test: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + 20_000
+        do {
+            if (test()) return
+            SystemClock.sleep(100)
+        } while (SystemClock.uptimeMillis() < end)
+        fail("Timed out waiting for $description")
+    }
+
+    private fun await(label: String, enabled: Boolean = false): Rect {
+        var rect = Rect()
+        waitFor(label) {
+            val node = find(automation.rootInActiveWindow, label, enabled)
+            rect = Rect()
+            node?.getBoundsInScreen(rect)
+            rect.width() > 0 && rect.height() > 0
+        }
+        return rect
+    }
+
+    private fun tap(label: String) {
+        val bounds = await(label, true)
+        val down = SystemClock.uptimeMillis()
+        for (phase in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event =
+                MotionEvent.obtain(
+                    down,
+                    SystemClock.uptimeMillis(),
+                    phase,
+                    bounds.exactCenterX(),
+                    bounds.exactCenterY(),
+                    0,
+                )
+            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            try {
+                runner.sendPointerSync(event)
+            } finally {
+                event.recycle()
+            }
+            if (phase == MotionEvent.ACTION_DOWN) SystemClock.sleep(50)
+        }
+    }
+
+    private fun View.nativeSurface(): Boolean {
+        if (this is UiUiHostView) return true
+        return this is ViewGroup && (0 until childCount).any { getChildAt(it).nativeSurface() }
+    }
+
+    private fun noCaptureError() {
+        // IPR's invalid render-graph sentinel is saturated magenta. Use only the disposable
+        // test window, and never persist the screenshot or capture a connection editor.
+        assertEquals(target, automation.rootInActiveWindow.packageName.toString())
+        val image = requireNotNull(automation.takeScreenshot())
+        try {
+            var magenta = 0
+            for (y in 0 until image.height step 12) for (x in 0 until image.width step 12) {
+                val color = image.getPixel(x, y)
+                if (
+                    (color shr 16 and 255) > 225 &&
+                        (color shr 8 and 255) < 28 &&
+                        (color and 255) > 225
+                )
+                    magenta++
+            }
+            assertTrue("Invalid glass capture: $magenta sampled pixels", magenta < 8)
+        } finally {
+            image.recycle()
+        }
+    }
+
+    @Test
+    fun nativeTapImeSaveAndTabs() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            var native = false
+            scenario.onActivity { native = it.window.decorView.nativeSurface() }
+            val requireNative = InstrumentationRegistry.getArguments().getString("requireUiUi")
+            if (requireNative != null) assertEquals(requireNative.toBoolean(), native)
+            tap("金额")
+            waitFor("system input focus") {
+                var editing = false
+                scenario.onActivity {
+                    editing = it.currentFocus is android.widget.EditText || !native
+                }
+                editing
+            }
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_3)
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_2)
+            if (native) {
+                waitFor("amount becomes submittable above the keyboard") {
+                    var height = 0
+                    scenario.onActivity { height = it.window.decorView.height }
+                    val node = find(automation.rootInActiveWindow, "记一笔支出", true)
+                    val box = Rect()
+                    node?.getBoundsInScreen(box)
+                    !box.isEmpty && box.bottom < height * 0.85
+                }
+            } else SystemClock.sleep(700)
+            tap("记一笔支出")
+            waitFor("durable quick entry") {
+                var saved = false
+                scenario.onActivity {
+                    saved = it.model.session.current.entries.singleOrNull()?.minor == 3200L
+                }
+                saved
+            }
+            // Never press Back speculatively. On a delayed frame this can close the activity
+            // after the IME has already dismissed but before TalkBack receives the tabs.
+            waitFor("keyboard dismissal after saving") {
+                var ready = false
+                scenario.onActivity {
+                    val view = it.window.decorView
+                    ready =
+                        view.hasWindowFocus() &&
+                            ViewCompat.getRootWindowInsets(view)
+                                ?.isVisible(WindowInsetsCompat.Type.ime()) == false
+                }
+                ready
+            }
+            await("记录", true)
+            tap("记录")
+            waitFor("ledger page") {
+                var shown = false
+                scenario.onActivity { shown = it.model.tab == 2 }
+                shown
+            }
+            SystemClock.sleep(1100)
+            noCaptureError()
+            tap("统计")
+            waitFor("statistics page") {
+                var shown = false
+                scenario.onActivity { shown = it.model.tab == 1 }
+                shown
+            }
+            SystemClock.sleep(1100)
+            noCaptureError()
+            tap("设置")
+            tap("Notion 同步")
+            await("只读接入旧库", true)
+            SystemClock.sleep(700)
+            tap("只读接入旧库")
+            await("本机旧版配置")
+            await("连接令牌")
+            await("交易库")
+        }
+    }
+}

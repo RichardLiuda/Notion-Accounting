@@ -1,0 +1,436 @@
+// CPU-only scene tests for the Android UI. No Vulkan, activity or ledger storage.
+#include "GlassLedger.h"
+#include "Path/PathValidity.h"
+#include "Rendering/SceneSnapshot.h"
+#include "UiUi/Application/WindowScene.h"
+#include "UiUi/Controllers/NavigationController/NavigationController.h"
+#include "UiUi/Controllers/Transition/TransitionContext.h"
+#include "UiUi/Controllers/Transition/TransitionCoordinator.h"
+#include "UiUi/Testing/TouchDigitizer.h"
+#include "UiUi/Views/Button/Button.h"
+#include "UiUi/Views/VisualEffectView/VisualEffectView.h"
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+using namespace uiui;
+using namespace ledger;
+
+void require(bool condition, const std::string &message) {
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+void pathPrecision() {
+    using namespace ipr::polygon;
+    constexpr int64_t n = kValidityCoordinateLimit;
+    // (n - 1)^2 - n(n - 2) = 1. Narrow or floating-point products lose
+    // either this winding or the full-range square's sign.
+    Clipper2Lib::Paths64 triangle{{{0, 0}, {n - 1, n - 2}, {n, n - 1}}};
+    require(validatePolygons(triangle).valid(), "lost the orientation of a thin triangle");
+    std::reverse(triangle.front().begin(), triangle.front().end());
+    require(validatePolygons(triangle).failure == ValidityFailure::WindingOutOfRange,
+            "lost the orientation of a reversed triangle");
+    Clipper2Lib::Paths64 square{{{-n, -n}, {n, -n}, {n, n}, {-n, n}}};
+    require(validatePolygons(square).valid(), "overflowed the IPR coordinate range");
+}
+
+int visibleGlass(const std::shared_ptr<View> &view) {
+    if (view->isHidden() || view->alpha() < .1)
+        return 0;
+    int n = 0;
+    if (auto surface = std::dynamic_pointer_cast<VisualEffectView>(view)) {
+        if (auto glass = std::dynamic_pointer_cast<GlassEffect>(surface->effect()))
+            n += glass->style() == GlassEffectStyle::Regular;
+    }
+    for (auto child : view->subviews())
+        n += visibleGlass(child);
+    return n;
+}
+
+struct Scene {
+    std::vector<Node> events;
+    GlassLedger ledger{[this](const Node &v) { events.push_back(v); },
+                       [](const auto &) { return std::string("M5 12 H19 M12 5 V19"); }};
+    std::shared_ptr<WindowScene> scene = std::make_shared<WindowScene>();
+    std::shared_ptr<Window> window = std::make_shared<Window>();
+    testing::TouchDigitizer touch;
+    double time = 1;
+
+    Scene() {
+        TraitCollection traits;
+        traits.displayScale = 2.625;
+        traits.userInterfaceStyle = UserInterfaceStyle::Light;
+        traits.userInterfaceIdiom = UserInterfaceIdiom::Phone;
+        traits.layoutDirection = TraitEnvironmentLayoutDirection::LeftToRight;
+        scene->setMediaTimeSource([this] { return time; });
+        scene->setTraitCollection(traits);
+        scene->setBounds({0, 0, 411, 924});
+        scene->setSafeAreaInsets({24, 0, 48, 0});
+        scene->addWindow(window);
+        window->setFrame(scene->layer()->bounds());
+        window->setRootViewController(ledger.root());
+        window->makeKeyAndVisible();
+        advance(4);
+    }
+
+    void advance(int steps = 6) {
+        while (steps--) {
+            time += 1. / 60;
+            ledger.reconcile();
+            scene->update(time);
+            window->layoutIfNeeded();
+        }
+    }
+
+    void show(Page page) {
+        ledger.update(std::move(page));
+        advance(96);
+        validateComposition();
+    }
+
+    // Check IPR's real dependency graph. Layout alone can be correct even
+    // when a tint reads from the same surface that captures its source.
+    void validateComposition() {
+        using namespace ipr::rendering;
+        SceneSnapshot frame;
+        frame.beginFrame();
+        frame.prepareLayers(
+            scene->layer(),
+            [](const auto &layer) {
+                return layer->content() ? ProjectionBounds{ProjectionBoundsKind::Finite, layer->bounds()}
+                                        : ProjectionBounds{};
+            },
+            [](const auto &, const auto &) {}, 2.625);
+        frame.updateComposition();
+        for (NodeID id = 0; id < frame.nodes().size(); ++id)
+            require(!frame.failed(id), "IPR rejected a layer dependency");
+    }
+
+    Node node(const std::string &id, const std::string &value = {}) {
+        for (const auto &n : ledger.nodes())
+            if (n.key == id && n.value == value)
+                return n;
+        throw std::runtime_error("missing node " + id + " " + value);
+    }
+
+    void sample(PointerPhase phase, ipr::Point point) {
+        PointerEvent input{1, phase, point, time};
+        input.kind = PointerKind::Touch;
+        scene->sendEvent(touch.frame(input));
+        advance(2);
+        validateComposition();
+    }
+
+    void tap(const std::string &id, const std::string &value = {}, bool cancelled = false) {
+        const auto b = node(id, value).bounds;
+        const ipr::Point center{b.origin.x + b.size.width / 2, b.origin.y + b.size.height / 2};
+        events.clear();
+        sample(PointerPhase::Began, center);
+        sample(cancelled ? PointerPhase::Cancelled : PointerPhase::Ended, center);
+        advance(60);
+        if (cancelled)
+            require(events.empty(), "cancelled tap emitted " + id);
+        else {
+            require(events.size() == 1,
+                    "wrong event count for " + id + " " + value + " (" + std::to_string(events.size()) + ")");
+            require(events[0].key == id && (value.empty() || events[0].value == value),
+                    "expected " + id + " " + value + ", got " + events[0].key + " " + events[0].value);
+        }
+    }
+
+    void checkButtonIcon(const std::string &id) {
+        const auto frame = node(id).bounds;
+        auto target =
+            window->hitTest({frame.origin.x + frame.size.width / 2, frame.origin.y + frame.size.height / 2});
+        while (target) {
+            if (auto button = std::dynamic_pointer_cast<Button>(target)) {
+                require(button->currentImage() && !button->currentImage()->isSymbolImage(),
+                        "missing app-provided image for " + id);
+                return;
+            }
+            target = target->superview();
+        }
+        throw std::runtime_error("no navigation button under target " + id);
+    }
+};
+
+Page quick() {
+    return {{"page", "quick", "添加交易", "0", "", "", "", "root,quick", "", {"0", "0"}},
+            {{"top", "wallet", "账户与转账", "", "", "Wallet", "", "tap"},
+             {"top", "detail", "详细记账", "", "", "Note", "", "tap"},
+             {"direction", "direction", "", "1", "", "", "", "tap", "", {"收入", "支出"}},
+             {"input", "amount", "金额", "", "金额", "", "", "tap,decimal"},
+             {"category", "category", "分类", "吃饭", "", "Bars", "", "tap"},
+             {"input", "note", "备注（可选）", "", "备注（可选）", "", "", "tap,note"},
+             {"sticky", "save", "记一笔支出", "", "", "", "red", "tap"}}};
+}
+
+void quickCapture(Scene &s) {
+    auto page = quick();
+    s.show(page);
+    require(visibleGlass(s.window) >= 5, "the quick action and fields require resting glass");
+    auto title = s.node("page").bounds;
+    auto amount = s.node("amount").bounds;
+    auto save = s.node("save").bounds;
+    auto tab = s.node("tab", "0").bounds;
+    require(title.origin.y >= 22 && title.origin.y < 90, "title should sit inside safe area");
+    require(amount.origin.y > 190 && amount.origin.y < 310 && amount.size.height >= 44,
+            "amount field displaced");
+    require(save.origin.y + save.size.height < tab.origin.y && tab.origin.y + tab.size.height <= 877,
+            "commit and tab hit zones intersect or cover navigation buttons");
+    s.checkButtonIcon("wallet");
+    s.checkButtonIcon("detail");
+    s.tap("wallet");
+    s.tap("detail");
+    s.tap("direction", "0", true);
+    s.tap("direction", "0");
+    s.tap("direction", "1");
+    s.tap("amount");
+    s.tap("note");
+    s.tap("category");
+    s.tap("save");
+    page.rows.back().flags = "tap,disabled";
+    s.show(page);
+    s.events.clear();
+    s.sample(PointerPhase::Began, {save.origin.x + 90, save.origin.y + 25});
+    s.sample(PointerPhase::Ended, {save.origin.x + 90, save.origin.y + 25});
+    s.advance();
+    require(s.events.empty(), "disabled commit emitted an action");
+    s.tap("tab", "1");
+}
+
+void keyboard(Scene &s) {
+    auto entry = quick();
+    entry.rows[5].value = "午餐 🍜";
+    s.show(entry);
+    s.ledger.focus("note");
+    s.advance();
+    entry.rows[5].value = "午餐 🍜  饺子";
+    s.show(entry);
+    s.scene->setSafeAreaInsets({24, 0, 490, 0});
+    s.advance();
+    const auto field = s.ledger.textRect("note");
+    require(field && field->size.width > 150 && field->size.height >= 22,
+            "note field must have a visible editing target");
+    const auto action = s.node("save").bounds;
+    require(field->origin.y + field->size.height < action.origin.y, "keyboard pushes field under commit");
+    require(action.origin.y + action.size.height < 434, "keyboard covers commit");
+    s.scene->setBounds({0, 0, 740, 360});
+    s.window->setFrame(s.scene->layer()->bounds());
+    s.scene->setSafeAreaInsets({20, 0, 196, 0});
+    s.advance();
+    require(s.ledger.textRect("note").has_value(), "landscape keyboard covered the active field");
+    s.scene->setBounds({0, 0, 411, 924});
+    s.window->setFrame(s.scene->layer()->bounds());
+    s.ledger.focus("");
+    s.scene->setSafeAreaInsets({24, 0, 48, 0});
+    s.advance();
+    require(s.node("amount").bounds.origin.y > 190, "keyboard offset not restored");
+}
+
+void stackedPages(Scene &s) {
+    Page detail{{"page", "account", "账户", "0", "", "", "", "push", "", {"1", "0"}},
+                {{"line", "open", "账户明细", "人民币", "余额 0.00", "Card", "normal", "tap", "group"}}};
+    s.ledger.update(detail);
+    s.advance(5);
+    auto root = s.ledger.root();
+    auto transition = root->transitionCoordinator();
+    require(transition && transition->context(), "push must expose an intermediate frame");
+    auto destination = transition->context()->viewForKey(TransitionKey::To);
+    const auto offset = destination->convertDrawnPointToView({0, 0}, s.window);
+    require(offset && offset->x > 0 && offset->x < 411, "whole destination should move on push");
+    s.advance(91);
+    s.checkButtonIcon("back");
+    require(!s.ledger.reconcile(), "stationary push must not keep requesting frames");
+    s.tap("open");
+    s.events.clear();
+    s.sample(PointerPhase::Began, {2, 450});
+    s.sample(PointerPhase::Moved, {56, 451});
+    s.sample(PointerPhase::Moved, {130, 452});
+    auto gesture = root->transitionCoordinator();
+    require(gesture && gesture->context() && gesture->context()->isInteractive(),
+            "content swipe must drive a real pop");
+    auto distance = gesture->context()->percentComplete();
+    require(distance > 0 && distance < 1, "swipe must expose partial progress");
+    s.sample(PointerPhase::Cancelled, {130, 452});
+    s.advance(100);
+    require(s.events.empty(), "cancelled pop must not change the model");
+    require(s.node("open").bounds.size.height > 44, "cancelled pop must restore detail");
+    s.checkButtonIcon("back");
+    s.tap("back");
+    s.show(quick());
+    require(s.node("direction", "0").bounds.size.width > 100, "pop did not return to quick entry");
+    s.show(detail);
+    s.events.clear();
+    s.sample(PointerPhase::Began, {35, 350});
+    s.sample(PointerPhase::Moved, {106, 351});
+    s.sample(PointerPhase::Moved, {290, 354});
+    s.sample(PointerPhase::Ended, {364, 356});
+    s.advance(100);
+    require(s.events.size() == 1 && s.events.front().key == "back", "completed swipe must emit a single pop");
+    s.show(quick());
+
+    Page modal{{"page", "edit", "添加账户", "0", "", "", "", "modal", "", {"1", "0"}},
+               {{"input", "name", "名称", "", "请填写", "", "", "tap", "g"},
+                {"toggle", "visible", "加入统计", "1", "", "", "", "tap", "g"},
+                {"segment", "kind", "", "0", "", "", "", "tap", "g", {"活期", "定期"}},
+                {"segment", "step", "", "-1", "", "", "", "tap", "", {"上月", "本月", "下月"}}}};
+    s.show(modal);
+    s.checkButtonIcon("back");
+    s.tap("name");
+    s.tap("visible");
+    s.tap("kind", "1");
+    s.tap("step", "2");
+    s.tap("step", "2");
+    auto picker = modal;
+    picker.header.extras[1] = "1";
+    picker.header.key = "edit/overlay";
+    picker.header.title = "币种";
+    picker.rows = {{"line", "CNY", "人民币", "CNY", "", "", "", "tap,plain"}};
+    s.show(picker);
+    s.checkButtonIcon("back");
+    s.tap("CNY");
+    s.tap("back");
+    s.show(modal);
+    s.tap("back");
+    s.show(quick());
+    s.tap("amount");
+
+    Scene restored;
+    restored.show(picker);
+    restored.show(picker);
+    auto sheet =
+        std::dynamic_pointer_cast<NavigationController>(restored.ledger.root()->presentedViewController());
+    require(sheet && sheet->viewControllers().size() == 1, "restoration pushed a duplicate picker");
+    restored.show(modal);
+    restored.show(picker);
+    require(sheet->isModalInPresentation() && sheet->viewControllers().size() == 2, "picker guard missing");
+    restored.show(modal);
+    restored.show(quick());
+}
+
+void periods(Scene &s) {
+    const Row summary{"hero", "balance", "本月结余", "1,200.00 CNY", "收入 1,250.00   支出 50.00"};
+    const Row months{"segment", "month", "", "-1", "", "", "", "tap", "", {"上月", "本月", "下月"}};
+    Page history{{"page", "book", "记录", "2", "", "", "", "root", "", {"0", "0"}},
+                 {{"top", "search", "搜索", "", "", "Search", "", "tap"},
+                  {"top", "filter", "筛选", "", "", "Filter", "", "tap"},
+                  summary,
+                  months,
+                  {"section", "today", "今天"},
+                  {"line", "in", "工资", "+1,250.00 CNY", "现金", "Clock", "green", "tap", "today"},
+                  {"line", "out", "午餐", "-50.00 CNY", "现金", "Food", "red", "tap", "today"}}};
+    s.show(history);
+    s.checkButtonIcon("search");
+    s.checkButtonIcon("filter");
+    s.tap("month", "0");
+    s.tap("month", "0");
+    s.tap("out");
+    Page report{{"page", "report", "统计", "1", "", "", "", "root", "", {"0", "0"}},
+                {{"top", "detail", "期间明细", "", "", "Bars", "", "tap"},
+                 {"segment", "period", "", "2", "", "", "", "tap", "", {"日", "周", "月", "年", "自选"}},
+                 months,
+                 summary,
+                 {"segment", "direction", "", "0", "", "", "", "tap", "", {"支出", "收入"}},
+                 {"chart", "chart", "支出趋势", "", "", "", "blue", "", "", {"1", "50", "2", "0"}}}};
+    s.show(report);
+    s.checkButtonIcon("detail");
+    s.tap("period", "1");
+    report.rows[1].value = "1";
+    s.show(report);
+    s.tap("direction", "1");
+    report.rows[4].value = "1";
+    report.dark = true;
+    auto traits = s.scene->traitCollection();
+    traits.userInterfaceStyle = UserInterfaceStyle::Dark;
+    s.scene->setTraitCollection(traits);
+    s.show(report);
+    s.tap("month", "2");
+    s.tap("direction", "0");
+    traits.userInterfaceStyle = UserInterfaceStyle::Light;
+    s.scene->setTraitCollection(traits);
+    s.show(quick());
+}
+
+void longList(Scene &s) {
+    Page list{{"page", "book", "记录", "2", "", "", "", "root", "", {"0", "0"}}, {}};
+    list.reduceMotion = true;
+    for (int i = 0; i < 200; ++i)
+        list.rows.push_back({"line", "row" + std::to_string(i), "午餐", "25.00 CNY", "餐饮 · 默认账户",
+                             "Food", "red", "tap", "history"});
+    s.show(list);
+    require(s.ledger.nodes().size() < 30, "offscreen rows should not be accessibility targets");
+    s.tap("row0");
+    require(s.ledger.scroll(true), "long list must scroll");
+    s.advance();
+    auto before = s.ledger.nodes();
+    list.rows.back().value = "26.00 CNY";
+    s.show(list);
+    for (const auto &n : before) {
+        if (n.key.starts_with("row")) {
+            const auto after = s.node(n.key).bounds;
+            require(std::abs(after.origin.y - n.bounds.origin.y) < .5, "sync moved scroll position");
+        }
+    }
+    int steps = 0;
+    while (s.ledger.scroll(true)) {
+        s.advance();
+        require(++steps < 100, "unbounded scroll");
+    }
+    s.tap("row199");
+    s.show(quick());
+    s.show(list);
+    s.tap("row199");
+}
+
+void compactCalendar(Scene &s) {
+    s.scene->setBounds({0, 0, 320, 600});
+    s.window->setFrame(s.scene->layer()->bounds());
+    Page report{{"page", "report", "统计", "1", "", "", "", "root", "", {"0", "0"}},
+                {{"calendar",
+                  "week",
+                  "一二三四五六日",
+                  "3",
+                  "",
+                  "",
+                  "",
+                  "tap",
+                  "group",
+                  {"", "1", "2·", "3", "4", "5", "6"}},
+                 {"chart", "chart", "余额走势", "", "", "", "blue", "", "", {"1", "-5", "2", "6", "3", "0"}},
+                 {"hero", "hero", "本月结余", "12,345.00 CNY", "收入 25,000.00   支出 12,655.00"}}};
+    report.highContrast = true;
+    report.scale = 1.6;
+    report.reduceMotion = true;
+    s.show(report);
+    s.tap("week", "2");
+    require(s.node("chart").bounds.size.height > 70, "chart missing on narrow display");
+    for (const auto &node : s.ledger.nodes()) {
+        const auto r = node.bounds;
+        require(r.size.width > 0 && r.size.height > 0 && r.origin.x >= -1 && r.origin.x + r.size.width <= 321,
+                "invalid destination on narrow display " + node.key);
+    }
+}
+} // namespace
+
+int main() {
+    try {
+        pathPrecision();
+        Scene s;
+        quickCapture(s);
+        keyboard(s);
+        stackedPages(s);
+        periods(s);
+        longList(s);
+        compactCalendar(s);
+        std::cout << "UiUi and IPR scene passed: quick capture, keyboard, navigation, modal, picker, "
+                     "history, report, scroll, calendar and chart\n";
+        return 0;
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

@@ -1,133 +1,404 @@
 package com.RichardLiu.notionaccounting
 
 import accounting.androidStore
-import accounting.ui.*
+import accounting.model.*
+import accounting.ui.Reminder
 import android.app.Application
-import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
-import org.junit.*
+import java.util.concurrent.FutureTask
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Each test uses a disposable database and never schedules real notifications or opens a real
- * connection.
+ * Exercise the same frame events as UiUi taps, picker selections and Android IME commits. The
+ * actual native surface is covered by the separate on-device rendering checks. No production
+ * records, secrets, notifications or network calls are used here.
  */
 @RunWith(AndroidJUnit4::class)
 class LedgerFlowTest {
-    @get:Rule val ui = createComposeRule()
-    private val file = "test-${UUID.randomUUID()}.db"
-    private lateinit var model: MobileModel
-    private val application
+    private val app
         get() = ApplicationProvider.getApplicationContext<Application>()
+
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val file = "test-${UUID.randomUUID()}.db"
+    private val oldToken = "synthetic-${UUID.randomUUID()}"
+    private lateinit var model: MobileModel
+    private lateinit var presenter: GlassPresenter
+    private var backup: String? = null
+
+    private fun <T> main(action: () -> T): T {
+        val task = FutureTask<T> { action() }
+        instrumentation.runOnMainSync(task)
+        return task.get()
+    }
 
     @Before
     fun start() {
-        ui.runOnUiThread {
+        main {
             model =
-                object : MobileModel(application, androidStore(application, file)) {
+                object : MobileModel(app, androidStore(app, file)) {
                     override fun alerts(values: List<Reminder>, requestPermission: Boolean) = Unit
 
-                    override fun secret(slot: String): String? = null
+                    override fun previousDatabase(): String? = null
+
+                    override fun previousSummary(weekly: Boolean) = weekly
+
+                    override fun secret(slot: String) = oldToken.takeIf { slot == "v1" }
 
                     override fun saveSecret(slot: String, value: String) = false
+
+                    override fun finishLegacyMigration(token: String) =
+                        error("Unexpected migration")
+
+                    override fun chooseBackup() {
+                        session.readBackup(requireNotNull(backup))
+                    }
+
+                    override fun saveBackup(contents: String) {
+                        backup = contents
+                    }
                 }
+            presenter = GlassPresenter(model)
         }
-        ui.setContent { LedgerTheme(model.session, android = true) { AndroidNavigation(model) } }
-        await("从第一笔开始")
+        settled()
+        assertEquals("quick", main { presenter.render().route })
     }
 
     @After
     fun stop() {
-        if (::model.isInitialized) ui.runOnUiThread { model.session.close() }
-        application.deleteDatabase(file)
+        if (::model.isInitialized) main { model.session.close() }
+        app.deleteDatabase(file)
     }
 
-    private fun await(text: String) {
-        ui.waitUntil(timeoutMillis = 12000) {
-            ui.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    private fun settled(ready: () -> Boolean = { true }) {
+        val end = SystemClock.elapsedRealtime() + 12_000
+        while (SystemClock.elapsedRealtime() < end) {
+            if (
+                main {
+                    val session = model.session
+                    check(!session.failure) { "Test database could not be loaded" }
+                    session.book != null && !session.saving && !session.busy && ready()
+                }
+            )
+                return
+            // Room dispatches its transactions to a worker thread.
+            SystemClock.sleep(15)
         }
+        fail("The isolated ledger did not settle")
     }
 
-    private fun tap(label: String) {
-        await(label)
-        ui.waitUntil(8000) {
-            ui.onAllNodes(hasText(label) and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+    private fun event(label: String, kind: String? = null, value: String = "") {
+        main {
+            val page = presenter.render()
+            val target =
+                page.rows.firstOrNull { row ->
+                    row[2] == label && (kind == null || row[0] == kind) && row[1] in page.events
+                }
+            check(target != null) { "No active $kind «$label» on ${page.route}" }
+            page.events.getValue(target[1])(value)
         }
-        ui.onAllNodes(hasText(label) and hasClickAction())
-            .onLast()
-            .performSemanticsAction(SemanticsActions.OnClick)
+        settled()
     }
 
-    private fun field(name: String, text: String) {
-        val input = ui.onNode(hasContentDescription(name) and hasSetTextAction())
-        input.performTextReplacement(text)
+    private fun tap(label: String) = event(label)
+
+    private fun field(label: String, value: String) = event(label, "input", value)
+
+    private fun direction(income: Boolean) = event("", "direction", if (income) "0" else "1")
+
+    private fun tab(index: Int) = main { model.select(index) }
+
+    private fun back() = main {
+        val hook = presenter.render().back
+        if (hook == null) model.close() else hook()
+    }
+
+    private fun snapshot() = main { model.session.current }
+
+    private fun has(label: String) = main { presenter.render().rows.any { it[2] == label } }
+
+    @Test
+    fun quickDraftIsSharedAcrossTabsAndOnlyUntilBookChanges() {
+        field("金额", "71.60")
+        field("备注（可选）", "工作餐")
+        tab(1)
+        assertTrue(has("收支日历"))
+        val reportTargets = main { presenter.render().events.keys.toSet() }
+        tab(3)
+        val settingsTargets = main { presenter.render().events.keys.toSet() }
+        assertTrue(reportTargets.isNotEmpty() && settingsTargets.isNotEmpty())
+        assertTrue(reportTargets.intersect(settingsTargets).isEmpty())
+        tab(0)
+        val draft = main { presenter.render().inputs.values.toList() }
+        assertEquals(listOf("71.60", "工作餐"), draft)
+        assertTrue(snapshot().entries.isEmpty())
+        tab(3)
+        tap("体验示例账本")
+        tap("打开")
+        assertTrue(main { presenter.render().inputs.values.all { it.isEmpty() } })
+        tap("示例账本")
+        assertTrue(main { presenter.render().inputs.values.all { it.isEmpty() } })
+    }
+
+    @Test
+    fun quickExpenseIncomeRefundAndReport() {
+        assertTrue(has("记一笔支出"))
+        field("金额", "13.333")
+        assertTrue(
+            main {
+                val page = presenter.render()
+                page.rows.single { it[0] == "sticky" }[1] !in page.events
+            }
+        )
+        field("金额", "13.30")
+        field("备注（可选）", "早餐")
+        tap("记一笔支出")
+        assertEquals(1330L, snapshot().entries.single().minor)
+        assertTrue(main { presenter.render().inputs.values.all { it.isEmpty() } })
+
+        direction(true)
+        field("金额", "8000.50")
+        tap("记一笔收入")
+        assertTrue(has("记一笔支出"))
+        assertEquals(800050L, snapshot().entries.single { it.incoming }.minor)
+        tab(2)
+        tap("吃饭")
+        tap("记录退款")
+        field("金额", "3.30")
+        tap("保存")
+        val result = snapshot()
+        val totals = result.totals(result.entries)
+        assertEquals(1000L, totals.expense)
+        assertEquals(799050L, totals.net)
+        assertEquals(
+            result.entries.single { it.direction == Direction.EXPENSE }.id,
+            result.entries.single { it.direction == Direction.REFUND }.refundOf,
+        )
+        tab(1)
+        assertTrue(has("收支日历"))
+        tap("吃饭")
+        assertEquals(2, main { presenter.render().rows.count { it[2].endsWith("吃饭") } })
+        tab(2)
+        tap("搜索流水")
+        field("搜索", "早餐")
+        tap("显示 1 笔流水")
+        assertTrue(has("吃饭"))
+        assertFalse(has("工资"))
     }
 
     @Test
     fun pendingIncomeCancelPostAndUndo() {
-        ui.onNodeWithContentDescription("记一笔").performClick()
-        tap("收入")
+        direction(true)
         field("金额", "4321.09")
-        field("备注", "十二月工资")
+        field("备注（可选）", "十二月工资")
+        tap("详细记账")
         tap("已到账")
         tap("保存")
-        await("工资待确认")
-        Assert.assertEquals(0L, model.session.current.totals(model.session.current.entries).net)
-        tap("核对到账")
-        tap("取消")
-        ui.waitUntil(8000) { model.modal == null }
-        ui.onNodeWithText("保留这次输入？").assertDoesNotExist()
-        await("工资待确认")
-        tap("核对到账")
+        val pending = snapshot()
+        assertTrue(pending.entries.single().pending)
+        assertEquals(0L, pending.totals(pending.entries).net)
+        tab(2)
+        tap("工资待确认")
+        back()
+        assertTrue(main { model.modal == null })
+        assertTrue(has("工资待确认"))
+        tap("工资待确认")
         tap("确认到账")
-        await("+4,321.09")
+        assertFalse(snapshot().entries.single().pending)
         tap("工资")
         tap("删除流水")
         tap("删除")
-        await("恢复流水")
-        Assert.assertEquals(0L, model.session.current.totals(model.session.current.entries).income)
+        assertTrue(snapshot().entries.isEmpty())
         tap("恢复流水")
-        await("已入账")
-        val entry = model.session.current.entries.single()
-        Assert.assertEquals(432109L, entry.minor)
-        Assert.assertEquals("十二月工资", entry.note)
+        val restored = snapshot().entries.single()
+        assertEquals(432109L, restored.minor)
+        assertEquals("十二月工资", restored.note)
+        assertEquals(432109L, snapshot().balance(restored.account))
+    }
+
+    @Test
+    fun sampleBookIsIsolated() {
+        val original = snapshot().settings.bookId
+        repeat(3) { index ->
+            tab(3)
+            tap("体验示例账本")
+            tap("打开")
+            assertTrue(main { model.session.demo })
+            val example = snapshot()
+            assertEquals(1157130L, example.totals(example.entries).net)
+            if (index == 0) {
+                tap("核对到账")
+                tap("每月工资")
+                assertTrue(has("实际收款账户"))
+                tap("确认到账")
+                val received = snapshot()
+                assertEquals(2437130L, received.totals(received.entries).net)
+                tab(0)
+            }
+            tap("示例账本")
+            assertFalse(main { model.session.demo })
+            assertEquals(original, snapshot().settings.bookId)
+            assertTrue(snapshot().entries.isEmpty())
+        }
+    }
+
+    @Test
+    fun monthlySalarySupportsPartialPaymentsAndSettlement() {
+        tab(3)
+        tap("计划")
+        tap("添加周期收入")
+        field("每期预计金额", "7800")
+        tap("保存")
+        val plan = snapshot().plans.single()
+        assertEquals(Frequency.MONTHLY, plan.frequency)
+        assertTrue(snapshot().entries.isEmpty())
+        tap("每月工资")
+        field("实际到账金额", "5000")
+        tap("确认到账")
+        val first = snapshot().occurrences(plan.start).single()
+        assertFalse(first.completed)
+        assertEquals(280000L, first.remaining)
+        tap("每月工资")
+        field("实际到账金额", "2700")
+        tap("本期差额结清")
+        tap("确认到账")
+        val book = snapshot()
+        val settled = book.occurrences(plan.start).single()
+        assertTrue(settled.completed)
+        assertEquals(2, settled.payments.size)
+        assertEquals(770000L, book.balance(plan.account))
+        assertEquals(Resolution.SETTLE, settled.decision?.action)
+        assertEquals(2, settled.payments.mapNotNull { it.installment }.distinct().size)
+    }
+
+    @Test
+    fun transferOnlyCountsFeeAsExpense() {
+        tab(3)
+        tap("账户")
+        tap("添加账户")
+        field("账户名称", "旅行卡")
+        tap("币种")
+        tap("USD")
+        tap("保存")
+        tap("转账与换汇")
+        val origin = snapshot().accounts.single { it.currency == "CNY" }
+        val target = snapshot().accounts.single { it.currency == "USD" }
+        tap("转出账户")
+        tap(origin.label)
+        field("金额", "721")
+        field("实际到账 · USD", "100")
+        field("手续费", "1")
+        tap("金额已含手续费")
+        tap("保存")
+        val result = snapshot()
+        val entry = result.entries.single()
+        assertTrue(entry.transfer)
+        assertEquals(72000L, entry.minor)
+        assertEquals(100L, entry.fee)
+        assertEquals(-72100L, result.balance(origin.id))
+        assertEquals(10000L, result.balance(target.id))
+        assertEquals(-100L, result.totals(result.entries).net)
+    }
+
+    @Test
+    fun partialLegacySettingsAreDetectedWithoutLeakingTokenIntoFrames() {
+        val previous = main { model.session.previousNotion }
+        assertTrue(previous.hasToken && previous.week)
+        assertFalse(previous.hasDatabase || previous.month)
+        tap("恢复旧版 Notion 配置")
+        main {
+            val page = presenter.render()
+            assertEquals("connect/legacy", page.route)
+            assertTrue(presenter.frame(page).none { row -> row.any { oldToken in it } })
+            assertTrue(model.session.drafts.isEmpty())
+        }
+        back()
+        assertTrue(main { model.session.legacyLink == null && model.secret("v1") == oldToken })
+    }
+
+    @Test
+    fun leapDayPlanSurvivesDraftAndKeepsMonthEndAnchor() {
+        tab(3)
+        tap("计划")
+        tap("添加周期收入")
+        field("每期预计金额", "300")
+        tap("开始日")
+        tap("年")
+        tap("2024年")
+        tap("月")
+        tap("1月")
+        main {
+            val page = presenter.render()
+            val week = page.rows.single { it[0] == "calendar" && "31" in it.drop(9) }
+            val column = week.drop(9).indexOf("31")
+            page.events.getValue(week[1])(column.toString())
+        }
+        back()
+        tap("保留草稿")
+        assertTrue(snapshot().plans.isEmpty())
+        tap("添加周期收入")
+        assertEquals("300", main { presenter.render().inputs.values.single { it == "300" } })
+        tap("保存")
+        val plan = snapshot().plans.single()
+        assertEquals("2024-01-31", plan.dateAt(0).toString())
+        assertEquals("2024-02-29", plan.dateAt(1).toString())
+        assertEquals("2024-03-31", plan.dateAt(2).toString())
+        assertTrue(main { model.session.drafts.isEmpty() })
+    }
+
+    @Test
+    fun backupDoesNotContainCredentialsAndRestoreCanBeRolledBack() {
+        field("金额", "29.91")
+        tap("记一笔支出")
+        tab(3)
+        tap("隐藏金额")
+        tap("导出账本")
+        settled { backup != null }
+        assertFalse(main { oldToken in requireNotNull(backup) })
+        tab(2)
+        assertTrue(
+            main {
+                val frame = presenter.frame(presenter.render())
+                frame.none { row -> row.any { "29.91" in it } }
+            }
+        )
+        tab(0)
+        field("金额", "10.23")
+        tap("记一笔支出")
+        assertEquals(2, snapshot().entries.size)
+        tab(3)
+        tap("从文件恢复")
+        settled { model.modal?.route == "restore" }
+        assertEquals(2, snapshot().entries.size)
+        tap("用此备份替换本机账本")
+        tap("替换")
+        assertEquals(2991L, snapshot().entries.single().minor)
+        tap("上次替换前的账本")
+        settled { model.modal?.route == "restore" }
+        tap("用此备份替换本机账本")
+        tap("替换")
+        assertEquals(2, snapshot().entries.size)
+        assertEquals(4014L, snapshot().entries.sumOf { it.minor })
     }
 
     @Test
     fun keyStoreRoundTripUsesAnIsolatedTestSlot() {
         val slot = "test-${UUID.randomUUID()}"
         val example = UUID.randomUUID().toString()
-        val store = CredentialStore(application)
+        val store = CredentialStore(app)
         try {
-            Assert.assertTrue(store.save(slot, example))
-            Assert.assertEquals(example, CredentialStore(application).get(slot))
+            assertTrue(store.save(slot, example))
+            assertEquals(example, CredentialStore(app).get(slot))
         } finally {
-            Assert.assertTrue(store.save(slot, ""))
+            assertTrue(store.save(slot, ""))
         }
-        Assert.assertNull(CredentialStore(application).get(slot))
-    }
-
-    @Test
-    fun sampleBookIsIsolated() {
-        tap("体验示例账本")
-        await("11,571.30")
-        tap("核对到账")
-        await("实际收款账户")
-        tap("确认")
-        await("24,371.30")
-        tap("退出体验")
-        await("从第一笔开始")
-        Assert.assertTrue(model.session.current.entries.isEmpty())
-        repeat(3) {
-            tap("体验示例账本")
-            await("11,571.30")
-            tap("退出体验")
-            await("从第一笔开始")
-            Assert.assertTrue(model.session.current.entries.isEmpty())
-        }
+        assertNull(CredentialStore(app).get(slot))
     }
 }

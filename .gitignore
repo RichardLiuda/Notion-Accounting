@@ -27,3 +27,5 @@ DerivedData/
 *.mobileprovision
 .env
 .env.*
+
+/.native-deps/

@@ -25,11 +25,12 @@ fun LedgerContent(route: String, messages: Boolean = true) {
         else
             key(route, s.current.settings.bookId) {
                 when (route.substringBefore('/')) {
+                    Pages.QUICK -> QuickPage()
                     Pages.BOOK -> LedgerPage()
                     Pages.ACCOUNTS -> AccountsPage()
                     Pages.PLANS -> PlansPage()
                     Pages.REPORT -> StatisticsPage()
-                    "settings" -> SettingsPage()
+                    Pages.SETTINGS -> SettingsPage()
                     "sync" -> SyncPage()
                     "connect" -> ConnectSheet(arg)
                     "resolve" -> ResolveSheet(arg)
@@ -68,7 +69,8 @@ fun LedgerContent(route: String, messages: Boolean = true) {
                 Modifier.align(Alignment.BottomCenter)
                     .imePadding()
                     .padding(
-                        bottom = if (route in Pages.roots) 112.dp else 72.dp,
+                        bottom =
+                            if (route != Pages.QUICK && route in Pages.roots) 112.dp else 72.dp,
                         start = 22.dp,
                         end = 22.dp,
                     )

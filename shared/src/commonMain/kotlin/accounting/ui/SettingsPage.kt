@@ -40,6 +40,19 @@ fun SettingsPage() {
                     }
                     Rule(58)
                 }
+                Line(
+                    "账户",
+                    "${b.activeAccounts.size} 个",
+                    icon = Symbol.Wallet,
+                    accent = palette.green,
+                ) {
+                    s.host.open(Pages.ACCOUNTS, "账户", false)
+                }
+                Rule(58)
+                Line("计划", "${b.plans.size} 个", icon = Symbol.Calendar) {
+                    s.host.open(Pages.PLANS, "计划", false)
+                }
+                Rule(58)
                 Line("账本设置", b.settings.base, icon = Symbol.Book, accent = palette.violet) {
                     s.host.open("config", "账本设置", true)
                 }
@@ -98,7 +111,7 @@ fun SettingsPage() {
                 }
             }
             Gap(16)
-            Hint("Notion 记账  2.0")
+            Hint("Notion Accounting")
         }
     }
     if (enableDemo)

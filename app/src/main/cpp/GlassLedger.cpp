@@ -1,0 +1,908 @@
+#include "GlassLedger.h"
+#include "LedgerRows.h"
+#include "UiUi/Controllers/NavigationController/NavigationController.h"
+#include "UiUi/Controllers/Presentation/SheetPresentationController.h"
+#include "UiUi/Views/ScrollView/ScrollView.h"
+#include "UiUi/Views/TabBar/TabBar.h"
+#include <array>
+#include <atomic>
+#include <charconv>
+
+namespace ledger {
+namespace {
+
+int number(const std::string &s) {
+    int value = -1;
+    std::from_chars(s.data(), s.data() + s.size(), value);
+    return value;
+}
+
+} // namespace
+
+bool Row::has(std::string_view flag) const {
+    std::string_view rest(flags);
+    while (!rest.empty()) {
+        const auto end = rest.find(',');
+        if (rest.substr(0, end) == flag)
+            return true;
+        if (end == std::string_view::npos)
+            break;
+        rest.remove_prefix(end + 1);
+    }
+    return false;
+}
+
+int Row::index() const {
+    return number(value);
+}
+
+namespace {
+using namespace rows;
+
+std::optional<Rect> intersect(Rect a, Rect b) {
+    const auto x = std::max(a.origin.x, b.origin.x), y = std::max(a.origin.y, b.origin.y);
+    const auto right = std::min(a.origin.x + a.size.width, b.origin.x + b.size.width);
+    const auto bottom = std::min(a.origin.y + a.size.height, b.origin.y + b.size.height);
+    if (right - x < .5 || bottom - y < .5)
+        return {};
+    return Rect{x, y, right - x, bottom - y};
+}
+
+std::optional<Rect> titleBounds(const ViewPtr &view, const std::string &title) {
+    if (view->isHidden() || view->alpha() < .01)
+        return {};
+    if (auto label = std::dynamic_pointer_cast<Label>(view); label && label->text() == title) {
+        const auto r = screenRect(label);
+        if (r.size.width > 1 && r.size.height > 1)
+            return r;
+    }
+    for (const auto &child : view->subviews()) {
+        if (auto rect = titleBounds(child, title))
+            return rect;
+    }
+    return {};
+}
+
+bool bare(const Row &row) {
+    return row.kind == "hint" || row.kind == "section" || row.kind == "gap";
+}
+
+std::string newBackdropSpace() {
+    static std::atomic<unsigned> next{0};
+    return "notion.rows." + std::to_string(++next) + ".";
+}
+
+struct Block {
+    std::vector<Row> rows;
+    std::vector<Cell> cells;
+    Rect frame{};
+    Surface surface;
+    std::vector<Target> targets;
+    std::optional<std::string> backdrop;
+    bool inForm = false;
+
+    void unmount() {
+        if (surface.outer)
+            surface.outer->removeFromSuperview();
+        targets.clear();
+        surface = {};
+    }
+
+    // When only selected states change, keep UiUi's tracking lens, switch
+    // and spring alive. Programmatic setters do not emit a second event.
+    bool canReuse(const std::vector<Row> &next, const std::string &focus) const {
+        if (rows.size() != next.size())
+            return false;
+        for (size_t i = 0; i < next.size(); ++i) {
+            if (rows[i] == next[i])
+                continue;
+            const auto &r = next[i];
+            if (r.kind != "segment" && r.kind != "toggle" && !(r.kind == "input" && r.key == focus))
+                return false;
+            Row comparable = rows[i];
+            comparable.value = r.value;
+            if (comparable != r || (r.kind == "segment" && (r.index() < 0 || rows[i].index() < 0)))
+                return false;
+        }
+        return true;
+    }
+
+    void refresh(const std::vector<Row> &next, bool animated) {
+        if (surface.outer)
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const auto &item = next[i];
+                if (rows[i] == item)
+                    continue;
+                auto t = std::find_if(targets.begin(), targets.end(),
+                                      [&](auto &target) { return target.key == item.key; });
+                if (t == targets.end())
+                    continue;
+                if (item.kind == "input") {
+                    // The EditText owns the composing region. Do not recreate or
+                    // measure its entire group for every keystroke.
+                    if (t->editable)
+                        t->editable->setText(item.value);
+                } else if (auto segment = std::dynamic_pointer_cast<SegmentedControl>(t->anchor)) {
+                    if (item.index() < segment->numberOfSegments() &&
+                        segment->selectedSegmentIndex() != item.index())
+                        segment->setSelectedSegmentIndex(item.index(), animated);
+                } else if (item.kind == "toggle") {
+                    for (auto &child : t->anchor->subviews()) {
+                        if (auto sw = std::dynamic_pointer_cast<Switch>(child);
+                            sw && sw->isOn() != (item.value == "1"))
+                            sw->setOn(item.value == "1", animated);
+                    }
+                }
+            }
+        rows = next;
+    }
+
+    void mount(const ViewPtr &parent, const Style &style, const std::string &focus) {
+        if (surface.outer) {
+            surface.outer->setFrame(frame);
+            return;
+        }
+        const auto &first = rows.front();
+        if (first.kind == "gap")
+            return;
+        if (bare(first)) {
+            auto v = block(parent, frame);
+            surface = {v, v};
+        } else {
+            const bool action = first.kind == "action" || first.kind == "sticky";
+            const double radius = action                       ? frame.size.height / 2
+                                  : isQuickField(first, style) ? 17
+                                  : first.kind == "direction"  ? 25
+                                                               : 22;
+            surface =
+                glass(style, parent, frame, radius, action ? actionColors(style, first).tint : std::nullopt,
+                      action && !first.has("disabled"), backdrop);
+        }
+        double y = 0;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto &r = rows[i];
+            const auto &m = cells[i];
+            auto area = std::make_shared<View>();
+            area->setFrame({0, y, frame.size.width, m.height});
+            surface.content->addSubview(area);
+            if (i > 0 && r.kind != "calendar" && rows[i - 1].kind != "calendar") {
+                const auto inset = std::max(16., m.leading);
+                block(area, {inset, 0, std::max(1., frame.size.width - inset - 14), .5},
+                      style.secondary().withAlphaComponent(style.contrast ? .7 : .28));
+            }
+            build(area, style, r, m, frame.size.width, targets, r.key == focus);
+            y += m.height;
+        }
+    }
+};
+
+// A scroll view holds just the visible groups and a short prefetch margin.
+// Keep the current offset through validation and network updates. The quick
+// action and tab bar use independent layers above the same scroll content.
+class Body final : public View, public ScrollViewDelegate {
+  public:
+    void install(const std::shared_ptr<Body> &self) {
+        wallpaper_ = std::make_shared<ImageView>();
+        wallpaper_->setContentGravity(ipr::ContentGravity::Resize);
+        wallpaper_->setUserInteractionEnabled(false);
+        addSubview(wallpaper_);
+        scroll_ = std::make_shared<ScrollView>();
+        scroll_->setDelegate(self);
+        scroll_->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
+        scroll_->setAutomaticallyAdjustsScrollIndicatorInsets(false);
+        scroll_->setDirectionalLockEnabled(true);
+        scroll_->setClipsToBounds(true);
+        addSubview(scroll_);
+    }
+
+    void bind(const Page &page, const std::shared_ptr<Glyphs> &glyphs, Event send, bool atRoot) {
+        const bool changedRoute = route_ != page.header.key || tab_ != page.header.index();
+        const bool appearance = !style_.glyphs || style_.scale != page.scale || style_.dark != page.dark ||
+                                style_.contrast != page.highContrast || style_.reduced != page.reduceMotion;
+        fillTabs_ = atRoot;
+        if (changedRoute) {
+            if (tab_ >= 0 && tab_ < 4)
+                offsets_[tab_] = scroll_->contentOffset().y;
+            restoreOffset_ = atRoot && page.header.index() >= 0 && page.header.index() < 4
+                                 ? offsets_[page.header.index()]
+                                 : 0.;
+            focus_.clear();
+            if (!route_.empty() && !page.reduceMotion) {
+                scroll_->setAlpha(0);
+                View::animate(.17, [scroll = scroll_] { scroll->setAlpha(1); });
+            }
+        }
+        style_ = {glyphs,
+                  std::move(send),
+                  page.scale,
+                  page.dark,
+                  page.highContrast,
+                  page.reduceMotion,
+                  atRoot && page.header.has("quick")};
+        route_ = page.header.key;
+        tab_ = page.header.index();
+        if (appearance) {
+            setBackgroundColor(style_.dark ? Color(.05, .06, .09) : Color(.955, .955, .99));
+            wallpaper_->setImage(glyphs->background(style_.dark));
+            wallpaper_->setHidden(style_.contrast);
+        }
+        if (appearance || changedRoute) {
+            for (auto &group : groups_)
+                group.unmount();
+            groups_.clear();
+            if (form_) {
+                form_->removeFromSuperview();
+                form_.reset();
+            }
+            if (style_.quick && !style_.contrast) {
+                // Share the optical contour of the four adjacent form surfaces,
+                // keeping the original gaps and each control's own hit area.
+                form_ = std::make_shared<VisualEffectView>(GlassContainerEffect::effectWithSpacing(0));
+                scroll_->addSubview(form_);
+            }
+            sticky_.unmount();
+            toast_.unmount();
+            layoutWidth_ = 0;
+        }
+        if (atRoot) {
+            if (!tabs_) {
+                tabs_ = std::make_shared<TabBar>();
+                addSubview(tabs_);
+                tabs_->setSelectionChanged([send = style_.send](auto tab, size_t index) {
+                    send(Node{"tab", std::to_string(index), screenRect(tab)});
+                });
+            }
+            if (tabs_->items().empty() || appearance) {
+                constexpr const char *titles[] = {"添加", "统计", "记录", "设置"};
+                std::vector<TabBarItem> tabs;
+                for (int i = 0; i < 4; ++i)
+                    tabs.push_back({std::to_string(i), titles[i],
+                                    glyphs->tab(i, titles[i], false, page.scale), true,
+                                    glyphs->tab(i, titles[i], true, page.scale)});
+                tabs_->setItems(std::move(tabs));
+            }
+            if (tab_ >= 0 && tab_ < 4 && tabs_->selectedIndex() != tab_)
+                tabs_->setSelectedIndex(tab_, !page.reduceMotion);
+        }
+        std::vector<Row> scrollRows;
+        std::optional<Row> sticky, toast;
+        for (const auto &r : page.rows) {
+            if (r.kind == "sticky")
+                sticky = r;
+            else if (r.kind == "toast")
+                toast = r;
+            else if (r.kind != "top")
+                scrollRows.push_back(r);
+        }
+        if (rows_ != scrollRows) {
+            rows_ = std::move(scrollRows);
+            needsMeasure_ = true;
+        }
+        if (pinned_ != sticky) {
+            sticky_.unmount();
+            pinned_ = std::move(sticky);
+        }
+        if (message_ != toast) {
+            toast_.unmount();
+            message_ = std::move(toast);
+        }
+        setNeedsLayout();
+    }
+
+    void focus(const std::string &key) {
+        if (key == focus_)
+            return;
+        for (auto &group : groups_) {
+            for (const auto &row : group.rows)
+                if (row.key == key || row.key == focus_) {
+                    group.unmount();
+                    break;
+                }
+        }
+        focus_ = key;
+        reveal_ = !focus_.empty();
+        setNeedsLayout();
+    }
+
+    std::optional<Rect> textRect(std::string_view key) const {
+        const auto clip = visibleArea();
+        for (const auto &group : groups_) {
+            for (const auto &target : group.targets) {
+                if (target.key != key || !target.input)
+                    continue;
+                auto box = screenRect(target.anchor, *target.input);
+                if (box && intersect(*box, clip))
+                    return box;
+            }
+        }
+        return {};
+    }
+
+    void appendNodes(std::vector<Node> &nodes) const {
+        const auto clip = visibleArea();
+        for (const auto &group : groups_) {
+            for (const auto &t : group.targets) {
+                if (auto bounds = intersect(t.bounds(), clip))
+                    nodes.push_back({t.key, t.value, *bounds});
+            }
+        }
+        for (const auto &t : sticky_.targets)
+            nodes.push_back({t.key, t.value, t.bounds()});
+        if (tabs_ && !tabs_->isHidden()) {
+            const auto platter = screenRect(tabs_->itemPlatterView());
+            const auto width = platter.size.width / 4;
+            const auto rtl =
+                tabs_->effectiveUserInterfaceLayoutDirection() == UserInterfaceLayoutDirection::RightToLeft;
+            for (int i = 0; i < 4; ++i)
+                nodes.push_back({"tab",
+                                 std::to_string(i),
+                                 {platter.origin.x + (rtl ? 3 - i : i) * width, platter.origin.y, width,
+                                  platter.size.height}});
+        }
+        if (message_ && toast_.outer)
+            nodes.push_back({message_->key, {}, screenRect(toast_.outer)});
+    }
+
+    bool scroll(bool forward) {
+        const double current = scroll_->contentOffset().y;
+        const double delta = std::max(44., visibleArea().size.height * .78);
+        const double next = std::clamp(current + (forward ? delta : -delta), 0.,
+                                       std::max(0., scroll_->maximumContentOffset().y));
+        if (std::abs(next - current) < .5)
+            return false;
+        scroll_->setContentOffset({0, next}, !style_.reduced);
+        return true;
+    }
+
+    void scrollViewDidScroll(ScrollView &) override {
+        if (!layingOut_)
+            mountVisible();
+    }
+
+  protected:
+    void safeAreaInsetsDidChange() override {
+        View::safeAreaInsetsDidChange();
+        reveal_ = !focus_.empty();
+        setNeedsLayout();
+    }
+
+    void layoutSubviews() override {
+        View::layoutSubviews();
+        const auto b = bounds();
+        if (b.size.width < 1 || b.size.height < 1 || !style_.glyphs)
+            return;
+        layingOut_ = true;
+        wallpaper_->setFrame(b);
+        const auto safe = safeAreaInsets();
+        const double w = std::max(1., b.size.width - safe.left - safe.right);
+        const double h = std::max(1., b.size.height - safe.top - safe.bottom);
+        const auto center = safe.left + w / 2;
+        const double gutter = w > 360 ? 17 : 12;
+        const auto width = std::max(1., std::min(w - 2 * gutter, 640.));
+        double floor = b.size.height - safe.bottom - 10;
+        // Keep the original one-tap commit above the IME, without squeezing
+        // the tab platter into the same space as a number keyboard.
+        const bool showTabs = tabs_ && fillTabs_ && safe.bottom < 100 && h >= 210;
+        if (tabs_) {
+            tabs_->setHidden(!showTabs);
+            if (showTabs) {
+                const double barWidth = std::min(674., w);
+                tabs_->setFrame({center - barWidth / 2, floor - 62, barWidth, 62});
+                floor -= 74;
+            }
+        }
+        if (pinned_) {
+            const auto fit = measure(*pinned_, style_, width);
+            // A landscape IME can leave less room than a field and a button.
+            // Keep the input accessible until the keyboard is dismissed.
+            if (safe.bottom > 100 && h < fit.height + 96) {
+                sticky_.unmount();
+            } else {
+                const Rect frame{center - width / 2, std::max(safe.top + 14, floor - fit.height), width,
+                                 fit.height};
+                if (sticky_.frame.size != frame.size || !sticky_.surface.outer) {
+                    sticky_.unmount();
+                    sticky_.rows = {*pinned_};
+                    sticky_.cells = {fit};
+                }
+                sticky_.frame = frame;
+                sticky_.mount(shared_from_this(), style_, {});
+                floor = frame.origin.y - 12;
+            }
+        }
+        viewport_ = std::max(1., floor - safe.top);
+        scroll_->setFrame({safe.left, safe.top, w, h});
+        if (needsMeasure_ || width != layoutWidth_ || scrollWidth_ != w)
+            plan(width, w);
+        const double padding = std::max(0., h - viewport_);
+        scroll_->setVerticalScrollIndicatorInsets({0, 0, padding, 0});
+        scroll_->setContentSize({w, contentHeight_ + padding});
+        const double end = std::max(0., scroll_->maximumContentOffset().y);
+        const double before = scroll_->contentOffset().y;
+        double desired = restoreOffset_.value_or(before);
+        if (reveal_) {
+            for (const auto &group : groups_) {
+                double y = group.frame.origin.y;
+                for (size_t i = 0; i < group.cells.size(); ++i) {
+                    auto rowHeight = group.cells[i].height;
+                    if (group.rows[i].key == focus_) {
+                        desired = std::max(desired, y + rowHeight + 10 - viewport_);
+                        desired = std::min(desired, std::max(0., y - 10));
+                    }
+                    y += rowHeight;
+                }
+            }
+        }
+        desired = std::clamp(desired, 0., end);
+        if ((restoreOffset_ || reveal_ || (!scroll_->isDragging() && !scroll_->isDecelerating())) &&
+            std::abs(before - desired) > .25)
+            scroll_->setContentOffset({0, desired}, false);
+        restoreOffset_.reset();
+        reveal_ = false;
+        mountVisible();
+        if (message_)
+            presentToast(center, width, safe.top, floor);
+        layingOut_ = false;
+    }
+
+  private:
+    Rect visibleArea() const {
+        const auto frame = screenRect(scroll_);
+        return {frame.origin.x, frame.origin.y, frame.size.width, std::min(frame.size.height, viewport_)};
+    }
+
+    void mountVisible() {
+        const double begin = scroll_->contentOffset().y - 118;
+        const double end = scroll_->contentOffset().y + scroll_->bounds().size.height + 118;
+        for (auto &g : groups_) {
+            const auto y = g.frame.origin.y;
+            if (y < end && y + g.frame.size.height > begin)
+                g.mount(g.inForm ? form_->contentView() : scroll_, style_, focus_);
+            else if (g.surface.outer)
+                g.unmount();
+        }
+    }
+
+    void plan(double w, double scrollWidth) {
+        auto old = std::move(groups_);
+        groups_.clear();
+        const bool resized = w != layoutWidth_;
+        double y = style_.quick ? 22 : 12;
+        double formBottom = 0;
+        for (size_t i = 0; i < rows_.size();) {
+            const auto &r = rows_[i];
+            const bool field = isQuickField(r, style_);
+            const auto width = std::max(1., w - (field ? (w > 325 ? 32 : 16) : 0));
+            size_t end = i + 1;
+            // Bound each backing texture on very long imports or currency pickers.
+            if (!r.group.empty() && !bare(r) && r.kind != "action")
+                while (end < rows_.size() && end < i + 10 && rows_[end].group == r.group &&
+                       !bare(rows_[end]) && rows_[end].kind != "action")
+                    ++end;
+            std::vector<Row> batch(rows_.begin() + i, rows_.begin() + end);
+            const size_t n = groups_.size();
+            if (i > 0) {
+                const auto &last = rows_[i - 1];
+                if (last.kind == "direction")
+                    y += 30;
+                else if (last.kind == "section" || r.kind == "hint" || last.kind == "hint")
+                    y += 6;
+                else if (r.kind == "section")
+                    y += 17;
+                else if (last.kind != "gap" && r.kind != "gap")
+                    y += field ? 16 : 12;
+            }
+            Block group;
+            if (!resized && n < old.size() && old[n].frame.size.width == width &&
+                old[n].canReuse(batch, focus_)) {
+                group = std::move(old[n]);
+                group.refresh(batch, !style_.reduced);
+            } else {
+                group.rows = std::move(batch);
+                for (const auto &item : group.rows) {
+                    auto cell = measure(item, style_, width);
+                    group.cells.push_back(cell);
+                    group.frame.size.height += cell.height;
+                }
+            }
+            group.frame.origin = {(scrollWidth - width) / 2, y};
+            group.frame.size.width = width;
+            // Share a capture only among nearby siblings. A single page-wide
+            // group would span distant surfaces and include unused texture area.
+            const bool inForm = form_ && (field || r.kind == "direction");
+            std::optional<std::string> backdrop;
+            if (!inForm && !bare(r) && r.kind != "action" && group.frame.size.height <= 400)
+                backdrop = space_ + std::to_string(int(y / 440));
+            if (inForm != group.inForm || backdrop != group.backdrop)
+                group.unmount();
+            group.inForm = inForm;
+            group.backdrop = std::move(backdrop);
+            y += group.frame.size.height;
+            if (inForm)
+                formBottom = y;
+            groups_.push_back(std::move(group));
+            i = end;
+        }
+        for (auto &unused : old)
+            unused.unmount();
+        if (form_)
+            form_->setFrame({0, 0, scrollWidth, formBottom});
+        layoutWidth_ = w;
+        scrollWidth_ = scrollWidth;
+        contentHeight_ = y + 14;
+        needsMeasure_ = false;
+    }
+
+    void presentToast(double center, double width, double top, double bottom) {
+        const auto point = style_.type(14);
+        const auto w =
+            std::min(width, std::max(110., rows::width(message_->title, point, FontWeight::Medium) + 36));
+        const auto h = height(message_->title, point, w - 32, 0, FontWeight::Medium) + 18;
+        const Rect frame{center - w / 2, std::max(top + 4, bottom - h - 4), w, h};
+        if (toast_.outer && toast_.outer->bounds().size == frame.size) {
+            toast_.outer->setFrame(frame);
+            return;
+        }
+        toast_.unmount();
+        toast_ = glass(style_, shared_from_this(), frame, std::min(23., h / 2));
+        toast_.outer->setUserInteractionEnabled(false);
+        label(toast_.content, message_->title, {16, 0, w - 32, h}, point, style_.primary(),
+              FontWeight::Medium, TextAlignment::Center, 0);
+        if (!style_.reduced) {
+            toast_.outer->setAlpha(0);
+            View::animate(.16, [v = toast_.outer] { v->setAlpha(1); });
+        }
+    }
+
+    Style style_;
+    std::string route_, focus_;
+    int tab_ = -1;
+    bool layingOut_ = false, fillTabs_ = false, needsMeasure_ = true, reveal_ = false;
+    std::optional<double> restoreOffset_;
+    std::array<double, 4> offsets_{};
+    double layoutWidth_ = 0, scrollWidth_ = 0, contentHeight_ = 0, viewport_ = 0;
+    std::vector<Row> rows_;
+    std::vector<Block> groups_;
+    std::shared_ptr<ImageView> wallpaper_;
+    std::shared_ptr<ScrollView> scroll_;
+    std::shared_ptr<VisualEffectView> form_;
+    const std::string space_ = newBackdropSpace();
+    std::shared_ptr<TabBar> tabs_;
+    std::optional<Row> pinned_, message_;
+    Block sticky_;
+    struct Toast : Surface {
+        Toast &operator=(Surface frame) {
+            outer = std::move(frame.outer);
+            content = std::move(frame.content);
+            return *this;
+        }
+        void unmount() {
+            if (outer)
+                outer->removeFromSuperview();
+            outer.reset();
+            content.reset();
+        }
+    } toast_;
+};
+
+// The navigation controller owns the top glass, back button, side-swipe and
+// their cancellation semantics. Row events only ask Kotlin to change its model.
+class Screen final : public ViewController {
+  public:
+    static std::shared_ptr<Screen> create(const std::shared_ptr<Glyphs> &glyphs, Event send) {
+        auto result = std::make_shared<Screen>();
+        result->glyphs_ = glyphs;
+        result->send_ = std::move(send);
+        result->navigationItem()->setBackButtonTitle("返回");
+        result->body_ = std::make_shared<Body>();
+        result->body_->install(result->body_);
+        result->setView(result->body_);
+        return result;
+    }
+
+    void bind(const Page &page, bool root, bool close) {
+        if (page_ == page && root == root_ && close == close_)
+            return;
+        const auto previous = page_.header.key;
+        page_ = page;
+        root_ = root;
+        close_ = close;
+        if (title() != page.header.title)
+            setTitle(page.header.title);
+        navigationItem()->setLargeTitleDisplayMode(root ? LargeTitleDisplayMode::Inline
+                                                        : LargeTitleDisplayMode::Never);
+        std::vector<Row> controls;
+        if (close)
+            controls.push_back({"top", "back", "关闭", {}, {}, "Close"});
+        for (auto &row : page.rows)
+            if (row.kind == "top")
+                controls.push_back(row);
+        if (controls_ != controls || previous != page.header.key) {
+            controls_ = std::move(controls);
+            std::vector<std::shared_ptr<BarButtonItem>> right;
+            for (const auto &control : controls_) {
+                auto item = std::make_shared<BarButtonItem>(
+                    "", [send = send_, key = control.key] { send(Node{key, {}, {}}); });
+                item->setIdentifier(control.key);
+                auto image = glyphs_->icon(control.icon, 23);
+                if (image)
+                    item->setImage(image);
+                else
+                    item->setTitle(control.title);
+                item->setEnabled(!control.has("disabled"));
+                right.push_back(std::move(item));
+            }
+            navigationItem()->setRightBarButtonItems(std::move(right));
+        }
+        body_->bind(page, glyphs_, send_, root);
+        if (auto controller = navigationController())
+            controller->view()->setNeedsLayout();
+    }
+
+    std::shared_ptr<Body> body() const { return body_; }
+
+    bool updateBackIndicator() {
+        if (root_ || close_)
+            return false;
+        auto navigation = navigationController();
+        if (!navigation || navigation->topViewController().get() != this)
+            return false;
+        // Keep the real back button. Replacing it with a leading item also
+        // disables UiUi's interactive pop and its navigation history menu.
+        const auto bar = navigation->navigationBar();
+        const auto size = bar->bounds().size;
+        const bool rtl = bar->isRightToLeft();
+        const auto image = glyphs_->icon(rtl ? "Right" : "Left", 24);
+        auto target = bar->hitTest({rtl ? size.width - 43 : 43, std::min(22., size.height / 2)});
+        while (target && target != bar) {
+            if (auto button = std::dynamic_pointer_cast<Button>(target)) {
+                if (image && button->currentImage() != image) {
+                    button->setImage(image);
+                    return true;
+                }
+                break;
+            }
+            target = target->superview();
+        }
+        return false;
+    }
+
+    std::vector<Node> nodes() {
+        std::vector<Node> result;
+        if (auto nav = navigationController()) {
+            auto bar = nav->navigationBar();
+            const auto bounds = screenRect(bar);
+            const auto hit = [&](double x, double width) {
+                const auto center = std::min(22., bounds.size.height / 2);
+                auto target = bar->hitTest({x, center});
+                while (target && target != bar) {
+                    if (std::dynamic_pointer_cast<Control>(target)) {
+                        const auto rect = screenRect(target);
+                        if (rect.size.width > 0 && rect.size.height > 0)
+                            return rect;
+                    }
+                    target = target->superview();
+                }
+                return Rect{bounds.origin.x + x - width / 2, bounds.origin.y + center - 22, width, 44};
+            };
+            const bool rtl = bar->isRightToLeft();
+            if (!root_ && !close_)
+                result.push_back({"back", {}, hit(rtl ? bounds.size.width - 43 : 43, 60)});
+            const double leading = root_ || close_ ? 18 : 85;
+            const double trailing = 18 + 44 * controls_.size();
+            const Rect fallback{bounds.origin.x + (rtl ? trailing : leading), bounds.origin.y,
+                                std::max(1., bounds.size.width - leading - trailing), bounds.size.height};
+            result.push_back({"page", {}, titleBounds(bar, title()).value_or(fallback)});
+            for (size_t i = 0; i < controls_.size(); ++i) {
+                const double x = 38 + i * 44.;
+                result.push_back({controls_[i].key, {}, hit(rtl ? x : bounds.size.width - x, 44)});
+            }
+        }
+        body_->appendNodes(result);
+        return result;
+    }
+
+  private:
+    Event send_;
+    std::shared_ptr<Glyphs> glyphs_;
+    std::shared_ptr<Body> body_;
+    std::vector<Row> controls_;
+    Page page_;
+    bool root_ = false, close_ = false;
+};
+
+int depth(const Row &header) {
+    return header.extras.empty() ? (header.has("root") ? 0 : 1) : std::max(0, number(header.extras[0]));
+}
+
+bool isOverlay(const Row &header) {
+    return header.extras.size() > 1 && number(header.extras[1]) > 0;
+}
+
+using Navigation = std::shared_ptr<NavigationController>;
+} // namespace
+
+// Integrate UiUi's interactive stacks with the ledger's one-way page snapshots.
+// During a transition, keep only the latest request. The native side emits a
+// back event only after a user-driven pop/dismiss succeeds, never on cancel.
+class GlassLedger::State final : public NavigationControllerDelegate,
+                                 public std::enable_shared_from_this<State> {
+  public:
+    State(Event event, PathLookup lookup)
+        : send(std::move(event)), glyphs(std::make_shared<Glyphs>(std::move(lookup))) {}
+
+    Navigation makeNavigation(bool root) {
+        auto navigation = std::make_shared<NavigationController>();
+        auto initial = Screen::create(glyphs, send);
+        initial->navigationItem()->setLargeTitleDisplayMode(root ? LargeTitleDisplayMode::Inline
+                                                                 : LargeTitleDisplayMode::Never);
+        navigation->setViewControllers({initial}, false);
+        navigation->setDelegate(shared_from_this());
+        navigation->navigationBar()->setTranslucent(true);
+        navigation->navigationBar()->setPrefersLargeTitles(root);
+        return navigation;
+    }
+
+    void didShow(NavigationController &nav, const std::shared_ptr<ViewController> &page, bool) override {
+        if (&nav != main.get() && &nav != sheet.get())
+            return;
+        if (auto screen = std::dynamic_pointer_cast<Screen>(page))
+            screen->updateBackIndicator();
+        auto &expected = (&nav == main.get()) ? mainDepth : sheetDepth;
+        const int count = static_cast<int>(nav.viewControllers().size()) - 1;
+        if (count < expected) {
+            expected = count;
+            pending.reset();
+            send(Node{"back", {}, {}});
+        }
+    }
+
+    std::shared_ptr<Screen> current() const {
+        auto nav = sheet ? sheet : main;
+        return nav ? std::dynamic_pointer_cast<Screen>(nav->topViewController()) : nullptr;
+    }
+
+    bool reconcile() {
+        if (!main)
+            return false;
+        // Finish with one stable pass. During a transition the bar deliberately
+        // rejects hit testing, even on the frame that invokes didShow.
+        if (main->isTransitioning() || (sheet && sheet->isTransitioning()))
+            return true;
+        if (sheet && !main->presentedViewController()) {
+            sheet.reset();
+            sheetDepth = 0;
+            if (!dismissing) {
+                pending.reset();
+                send(Node{"back", {}, {}});
+            }
+            dismissing = false;
+        }
+        if (!pending) {
+            const auto visible = current();
+            return visible && visible->updateBackIndicator();
+        }
+        if (main->appearanceState() != AppearanceState::Appeared)
+            return true;
+        const auto &header = pending->header;
+        const bool overlay = isOverlay(header);
+        const bool modal = header.has("modal");
+        const bool wantsSheet = modal || overlay;
+        const bool animated = !pending->reduceMotion;
+        // Prevent a sheet drag from skipping the draft confirmation (or a
+        // pending write). The close button still goes through the Kotlin guard.
+        const bool guarded = header.has("saving") || header.has("guard") || (modal && overlay);
+        if (sheet && !wantsSheet) {
+            dismissing = true;
+            sheet->dismiss(animated);
+            return true;
+        }
+        if (!sheet && wantsSheet) {
+            sheet = makeNavigation(false);
+            sheetDepth = 0;
+            // Recreation can start on a picker without a live editor under it.
+            // Keep it as the sheet's root until the editor actually appears.
+            standaloneOverlay = overlay;
+            sheet->setModalInPresentation(guarded);
+            sheet->setModalPresentationStyle(PresentationStyle::PageSheet);
+            current()->bind(*pending, false, true);
+            if (auto presentation = sheet->sheetPresentationController())
+                presentation->setPrefersGrabberVisible(!guarded);
+            pending.reset();
+            main->present(sheet, animated);
+            return true;
+        }
+
+        const auto nav = wantsSheet ? sheet : main;
+        auto &expected = wantsSheet ? sheetDepth : mainDepth;
+        if (!overlay)
+            standaloneOverlay = false;
+        const int next = wantsSheet ? (modal && overlay && !standaloneOverlay ? 1 : 0) : depth(header);
+        if (sheet && sheet->isModalInPresentation() != guarded) {
+            sheet->setModalInPresentation(guarded);
+            if (auto presentation = sheet->sheetPresentationController())
+                presentation->setPrefersGrabberVisible(!guarded);
+        }
+        const bool root = !wantsSheet && next == 0;
+        const bool close = wantsSheet && next == 0;
+        const int actual = static_cast<int>(nav->viewControllers().size()) - 1;
+        expected = next;
+        if (actual > next) {
+            auto destination = std::dynamic_pointer_cast<Screen>(nav->viewControllers().at(next));
+            destination->bind(*pending, root, close);
+            pending.reset();
+            nav->popToViewController(destination, animated);
+        } else if (actual < next) {
+            auto destination = Screen::create(glyphs, send);
+            destination->bind(*pending, root, close);
+            pending.reset();
+            if (actual + 1 == next)
+                nav->pushViewController(destination, animated);
+            else {
+                // Recreation can restore the model directly at a nested editor.
+                auto stack = nav->viewControllers();
+                while (int(stack.size()) < next)
+                    stack.push_back(Screen::create(glyphs, send));
+                stack.push_back(destination);
+                nav->setViewControllers(std::move(stack), false);
+            }
+        } else {
+            current()->bind(*pending, root, close);
+            pending.reset();
+        }
+        return false;
+    }
+
+    Event send;
+    std::shared_ptr<Glyphs> glyphs;
+    Navigation main, sheet;
+    std::optional<Page> pending;
+    int mainDepth = 0, sheetDepth = 0;
+    bool dismissing = false, standaloneOverlay = false;
+};
+
+GlassLedger::GlassLedger(Event event, PathLookup path)
+    : state_(std::make_shared<State>(std::move(event), std::move(path))) {}
+
+GlassLedger::~GlassLedger() = default;
+
+std::shared_ptr<uiui::ViewController> GlassLedger::root() {
+    if (!state_->main)
+        state_->main = state_->makeNavigation(true);
+    return state_->main;
+}
+
+void GlassLedger::update(Page page) {
+    state_->pending = std::move(page);
+}
+
+bool GlassLedger::reconcile() {
+    return state_->reconcile();
+}
+
+std::vector<Node> GlassLedger::nodes() {
+    // Transient frames can still contain the outgoing screen or a partially mounted sheet.
+    if (state_->pending || (state_->main && state_->main->isTransitioning()) ||
+        (state_->sheet && state_->sheet->isTransitioning()))
+        return {};
+    auto active = state_->current();
+    return active ? active->nodes() : std::vector<Node>{};
+}
+
+std::optional<ipr::Rect> GlassLedger::textRect(std::string_view key) {
+    if (auto page = state_->current())
+        return page->body()->textRect(key);
+    return {};
+}
+
+void GlassLedger::focus(const std::string &key) {
+    if (auto page = state_->current())
+        page->body()->focus(key);
+}
+
+bool GlassLedger::scroll(bool forward) {
+    if (auto page = state_->current())
+        return page->body()->scroll(forward);
+    return false;
+}
+} // namespace ledger

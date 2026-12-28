@@ -77,6 +77,10 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
 
     var preview by mutableStateOf<Book?>(null)
     var rollbackAvailable by mutableStateOf(false)
+    // Share the short form across tab changes and renderer recreation, but never across books.
+    var quick by mutableStateOf(QuickCapture(this))
+        private set
+
     var drafts = mutableStateMapOf<String, Map<String, String>>()
     var pendingReminder: String? = null
     var editedEntry by mutableStateOf<String?>(null)
@@ -137,6 +141,7 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         range = Range.MONTH
         customSpan = null
         editedEntry = null
+        quick = QuickCapture(this)
         drafts.clear()
     }
 
@@ -160,7 +165,8 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         }
         pendingReminder = null
         if (demo) return
-        host.select(2)
+        host.select(0)
+        host.open("plans", "计划", false)
         val due = current.occurrence(key)
         if (due != null) host.open("receive/$key", "核对到账", true)
     }

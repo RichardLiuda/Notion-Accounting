@@ -50,6 +50,8 @@ class ReplacementTest {
 
         override fun select(tab: Int) = Unit
 
+        override fun openNotionConnections() = Unit
+
         override fun previousDatabase(): String? = database
 
         override fun previousSummary(weekly: Boolean) = if (weekly) week else month
@@ -82,6 +84,43 @@ class ReplacementTest {
 
     private fun sql(path: String, statement: String) {
         BundledSQLiteDriver().open(path).use { db -> db.prepare(statement).use { it.step() } }
+    }
+
+    @Test
+    fun quickEntryOnlyClearsOnCommitAndCannotLeakIntoAnotherBook() = exercise { _, s, path ->
+        val form = s.quick
+        form.expense = false
+        form.amount = "982.40"
+        form.note = "试用期工资"
+        sql(
+            path,
+            "CREATE TRIGGER fail_quick BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT, 'test'); END",
+        )
+        form.submit()
+        withTimeout(8000) { while (s.saving) delay(10) }
+        assertTrue(s.current.entries.isEmpty())
+        assertTrue(s.store.load().entries.isEmpty())
+        assertEquals("982.40", form.amount)
+        assertEquals("试用期工资", form.note)
+        assertFalse(form.expense)
+        sql(path, "DROP TRIGGER fail_quick")
+        form.submit()
+        form.submit()
+        withTimeout(8000) { while (s.saving) delay(10) }
+        val saved = s.store.load().entries.single()
+        assertTrue(saved.incoming)
+        assertEquals(98240L, saved.minor)
+        assertEquals("试用期工资", saved.note)
+        assertEquals("", form.amount)
+        assertEquals("", form.note)
+        assertTrue(form.expense)
+        form.amount = "265"
+        s.demoMode(true)
+        assertEquals("", s.quick.amount)
+        s.quick.note = "仅演示"
+        s.demoMode(false)
+        assertEquals("", s.quick.note)
+        assertEquals(saved, s.current.entries.single())
     }
 
     @Test

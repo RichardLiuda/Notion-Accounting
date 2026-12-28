@@ -98,6 +98,11 @@ final class Coordinator: NSObject, ObservableObject, MobileHost, UNUserNotificat
         ]
     }
 
+    func openNotionConnections() {
+        guard !testing, let portal = URL(string: "https://app.notion.com/developers/connections") else { return }
+        UIApplication.shared.open(portal)
+    }
+
     func previousDatabase() -> String? { nil }
     func previousSummary(weekly: Bool) -> Bool { false }
     func finishLegacyMigration(token: String) {}
@@ -247,7 +252,10 @@ struct NavigationTab: View {
     var body: some View {
         NavigationStack(path: $coordinator.paths[index]) {
             LedgerScreen(client: coordinator.client, route: route)
-                .ignoresSafeArea(.container, edges: .bottom)
+                // The fast entry button sits just above the native tab bar. Scrolling lists
+                // extend beneath it so the system material responds to the moving content.
+                .ignoresSafeArea(.container, edges: route == "quick" ? [] : .bottom)
+                .ignoresSafeArea(.keyboard, edges: route == "quick" ? .bottom : [])
                 .background(background.ignoresSafeArea())
                 .toolbarBackground(.hidden, for: .navigationBar)
                 .navigationTitle(name)
@@ -256,20 +264,29 @@ struct NavigationTab: View {
                     if index == 0 {
                         ToolbarItem(placement: .navigationBarLeading) {
                             Button {
-                                coordinator.open(route: "settings", title: "设置", modal: false)
+                                coordinator.open(route: "accounts", title: "账户", modal: false)
                             } label: {
-                                Label("设置", systemImage: "gearshape")
+                                Label("账户", systemImage: "wallet.bifold")
                             }
-                            .accessibilityIdentifier("open-settings")
+                            .accessibilityIdentifier("open-accounts")
                         }
-                    }
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button {
-                            coordinator.open(route: "add", title: "记一笔", modal: true)
-                        } label: {
-                            Label("记一笔", systemImage: "plus")
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button {
+                                coordinator.open(route: "plans", title: "计划", modal: false)
+                            } label: {
+                                Label("计划", systemImage: "calendar")
+                            }
+                            .accessibilityIdentifier("open-plans")
                         }
-                        .accessibilityIdentifier("new-entry")
+                    } else if index == 1 || index == 2 {
+                        ToolbarItem(placement: .navigationBarTrailing) {
+                            Button {
+                                coordinator.open(route: "add", title: "记一笔", modal: true)
+                            } label: {
+                                Label("记一笔", systemImage: "plus")
+                            }
+                            .accessibilityIdentifier("new-entry")
+                        }
                     }
                 }
                 .navigationDestination(for: Destination.self) { destination in
@@ -292,14 +309,14 @@ struct NotionAccountingApp: App {
     var body: some Scene {
         WindowGroup {
             TabView(selection: $coordinator.selection) {
-                NavigationTab(coordinator: coordinator, index: 0, route: "book", name: "流水")
-                    .tabItem { Label("流水", systemImage: "text.book.closed.fill") }.tag(0)
-                NavigationTab(coordinator: coordinator, index: 1, route: "accounts", name: "账户")
-                    .tabItem { Label("账户", systemImage: "wallet.bifold.fill") }.tag(1)
-                NavigationTab(coordinator: coordinator, index: 2, route: "plans", name: "计划")
-                    .tabItem { Label("计划", systemImage: "calendar") }.tag(2)
-                NavigationTab(coordinator: coordinator, index: 3, route: "report", name: "统计")
-                    .tabItem { Label("统计", systemImage: "chart.bar.fill") }.tag(3)
+                NavigationTab(coordinator: coordinator, index: 0, route: "quick", name: "添加交易")
+                    .tabItem { Label("添加", systemImage: "plus") }.tag(0)
+                NavigationTab(coordinator: coordinator, index: 1, route: "report", name: "统计")
+                    .tabItem { Label("统计", systemImage: "chart.bar.fill") }.tag(1)
+                NavigationTab(coordinator: coordinator, index: 2, route: "book", name: "记录")
+                    .tabItem { Label("记录", systemImage: "list.bullet") }.tag(2)
+                NavigationTab(coordinator: coordinator, index: 3, route: "settings", name: "设置")
+                    .tabItem { Label("设置", systemImage: "gearshape.fill") }.tag(3)
             }
             .tint(.blue)
             .preferredColorScheme(coordinator.appearance)

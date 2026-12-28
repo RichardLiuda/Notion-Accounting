@@ -1,0 +1,335 @@
+package com.RichardLiu.notionaccounting
+
+import accounting.ui.LedgerSession
+import androidx.compose.runtime.*
+import java.util.concurrent.atomic.AtomicLong
+
+// Stay stable across redraws but never reuse a different page’s button coordinates.
+private val nextSurfaceId = AtomicLong()
+
+/**
+ * Presentation state only. The native UiUi window owns the views, layout, gestures, materials and
+ * transitions. The app retains action closures in Kotlin so no reference or token crosses JNI.
+ */
+internal class GlassMemory {
+    val surfaceId = nextSurfaceId.incrementAndGet()
+    val fields = mutableStateMapOf<String, String>()
+    val objects = mutableMapOf<String, Any>()
+    var overlay by mutableStateOf<GlassOverlay?>(null)
+}
+
+internal sealed class GlassOverlay(val title: String) {
+    val surfaceId = nextSurfaceId.incrementAndGet()
+
+    class Choose(
+        title: String,
+        val options: List<Pair<String, String>>,
+        val selected: String,
+        val select: (String) -> Unit,
+    ) : GlassOverlay(title) {
+        var filter by mutableStateOf("")
+        var offset by
+            mutableIntStateOf(
+                (options.indexOfFirst { it.first == selected } - 4).coerceAtLeast(0).takeIf {
+                    options.size > 60
+                } ?: 0
+            )
+        var limit by mutableIntStateOf(60)
+    }
+
+    class Confirm(
+        title: String,
+        val message: String,
+        val accept: String,
+        val danger: Boolean,
+        val confirm: () -> Unit,
+    ) : GlassOverlay(title)
+}
+
+/** One main-thread render pass of one route. Field contents never enter a saved-instance bundle. */
+internal class GlassPage(
+    val model: MobileModel,
+    val route: String,
+    var title: String,
+    private val memory: GlassMemory,
+) {
+    val surfaceId = memory.overlay?.surfaceId ?: memory.surfaceId
+    val s: LedgerSession
+        get() = model.session
+
+    val state: MutableMap<String, String>
+        get() = memory.fields
+
+    val rows = mutableListOf<Array<String>>()
+    val events = mutableMapOf<String, (String) -> Unit>()
+    val inputs = mutableMapOf<String, String>()
+    var back: (() -> Unit)? = null
+        private set
+
+    var groupId = ""
+        private set
+
+    private var groups = 0
+    private val counts = mutableMapOf<String, Int>()
+
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> remember(key: String, init: () -> T): T = memory.objects.getOrPut(key, init) as T
+
+    fun onBack(block: () -> Unit) {
+        back = block
+    }
+
+    fun group(block: GlassPage.() -> Unit) {
+        val saved = groupId
+        groupId = "group-${++groups}"
+        try {
+            block()
+        } finally {
+            groupId = saved
+        }
+    }
+
+    private fun row(
+        kind: String,
+        title: String,
+        value: String = "",
+        detail: String = "",
+        icon: String = "",
+        tone: String = "normal",
+        flags: String = "",
+        enabled: Boolean = true,
+        extra: List<String> = emptyList(),
+        action: ((String) -> Unit)? = null,
+    ) {
+        // The field name survives the addition of a validation hint higher on the page.
+        // Do not build IDs from values or labels that may contain private ledger data.
+        val prefix = if (kind == "input") "input-${title.hashCode()}" else kind
+        val index = counts.getOrDefault(prefix, 0)
+        counts[prefix] = index + 1
+        val key = "$surfaceId/$prefix-$index"
+        val attributes = buildList {
+            if (action != null) add("tap")
+            if (!enabled) add("disabled")
+            if (flags.isNotBlank()) add(flags)
+        }
+        if (action != null && enabled) events[key] = action
+        if (kind == "input" && enabled) inputs[key] = value
+        val display = if ("secure" in flags.split(',') && value.isNotEmpty()) "••••••••" else value
+        rows +=
+            (listOf(
+                    kind,
+                    key,
+                    title,
+                    display,
+                    detail,
+                    icon,
+                    tone,
+                    attributes.joinToString(","),
+                    groupId,
+                ) + extra)
+                .toTypedArray()
+    }
+
+    fun section(title: String) = row("section", title)
+
+    fun hint(title: String, tone: String = "normal") = row("hint", title, tone = tone)
+
+    fun gap(height: Int = 10) = row("gap", "", height.toString())
+
+    fun hero(title: String, value: String, detail: String = "", tone: String = "normal") =
+        row("hero", title, value, detail, tone = tone)
+
+    fun line(
+        title: String,
+        value: String = "",
+        detail: String = "",
+        icon: String = "",
+        tone: String = "normal",
+        enabled: Boolean = true,
+        plain: Boolean = false,
+        action: (() -> Unit)? = null,
+    ) =
+        row(
+            "line",
+            title,
+            value,
+            detail,
+            icon,
+            tone,
+            if (plain) "plain" else "",
+            enabled,
+            action = action?.let { click -> { _ -> click() } },
+        )
+
+    fun top(title: String, icon: String, action: () -> Unit) =
+        row("top", title, icon = icon) { action() }
+
+    fun action(
+        title: String,
+        tone: String = "blue",
+        enabled: Boolean = true,
+        icon: String = "",
+        action: () -> Unit,
+    ) = row("action", title, icon = icon, tone = tone, enabled = enabled) { action() }
+
+    fun sticky(
+        title: String,
+        tone: String = "blue",
+        enabled: Boolean = true,
+        icon: String = "",
+        action: () -> Unit,
+    ) = row("sticky", title, icon = icon, tone = tone, enabled = enabled) { action() }
+
+    fun toggle(
+        title: String,
+        checked: Boolean,
+        detail: String = "",
+        enabled: Boolean = true,
+        action: (Boolean) -> Unit,
+    ) =
+        row("toggle", title, if (checked) "1" else "0", detail, enabled = enabled) {
+            action(
+                when (it) {
+                    "1" -> true
+                    "0" -> false
+                    else -> !checked
+                }
+            )
+        }
+
+    fun input(
+        title: String,
+        value: String,
+        placeholder: String = "",
+        type: String = "text",
+        enabled: Boolean = true,
+        change: (String) -> Unit,
+    ) = row("input", title, value, placeholder, flags = type, enabled = enabled, action = change)
+
+    fun segment(items: List<String>, selected: Int, action: (Int) -> Unit) =
+        row("segment", "", selected.toString(), extra = items) {
+            it.toIntOrNull()?.takeIf { index -> index in items.indices }?.let(action)
+        }
+
+    fun calendar(title: String, days: List<String>, selected: Int, action: (Int) -> Unit) =
+        row("calendar", title, selected.toString(), extra = days) {
+            it.toIntOrNull()
+                ?.takeIf { index -> !days.getOrNull(index).isNullOrBlank() }
+                ?.let(action)
+        }
+
+    fun chart(title: String, labels: List<String>, values: List<Float>, tone: String = "blue") =
+        row(
+            "chart",
+            title,
+            tone = tone,
+            extra = labels.zip(values).flatMap { listOf(it.first, it.second.toString()) },
+        )
+
+    fun direction(expense: Boolean, choose: (Boolean) -> Unit) =
+        row("direction", "", if (expense) "1" else "0", extra = listOf("收入", "支出")) {
+            if (it == "0" || it == "1") choose(it == "1")
+        }
+
+    fun category(selected: String, tags: List<String>, choose: (String) -> Unit) =
+        row("category", "分类", selected, icon = "Bars") {
+            memory.overlay =
+                GlassOverlay.Choose("分类", tags.map { tag -> tag to tag }, selected, choose)
+        }
+
+    fun picker(
+        title: String,
+        selected: String,
+        options: List<Pair<String, String>>,
+        action: (String) -> Unit,
+    ) {
+        val choice = options.find { it.first == selected }?.second ?: selected.ifBlank { "请选择" }
+        line(title, choice, enabled = options.isNotEmpty()) {
+            memory.overlay = GlassOverlay.Choose(title, options, selected, action)
+        }
+    }
+
+    fun confirm(
+        title: String,
+        message: String,
+        accept: String = "确认",
+        danger: Boolean = false,
+        action: () -> Unit,
+    ) {
+        memory.overlay = GlassOverlay.Confirm(title, message, accept, danger, action)
+    }
+
+    fun overlay(value: GlassOverlay) {
+        fun dismiss() {
+            memory.overlay = null
+        }
+        title = value.title
+        onBack { dismiss() }
+        when (value) {
+            is GlassOverlay.Choose -> {
+                if (value.options.size > 14) {
+                    input("搜索", value.filter, "搜索选项") {
+                        value.filter = it
+                        value.limit = 60
+                        value.offset = 0
+                    }
+                }
+                val query = value.filter.trim()
+                val filtered = value.options.filter { it.second.contains(query, ignoreCase = true) }
+                if (filtered.isEmpty()) hint("未找到匹配项")
+                if (value.offset > 0)
+                    action("显示之前的选项", "secondary") {
+                        value.offset = (value.offset - 60).coerceAtLeast(0)
+                    }
+                group {
+                    filtered.drop(value.offset).take(value.limit).forEach { (id, name) ->
+                        val chosen = id == value.selected
+                        line(
+                            name,
+                            if (chosen) "✓" else "",
+                            tone = if (chosen) "blue" else "normal",
+                            plain = true,
+                        ) {
+                            dismiss()
+                            value.select(id)
+                        }
+                    }
+                }
+                if (filtered.size > value.offset + value.limit)
+                    action("加载更多", "secondary") { value.limit += 60 }
+            }
+            is GlassOverlay.Confirm -> {
+                hint(value.message)
+                action(value.accept, if (value.danger) "danger" else "blue") {
+                    dismiss()
+                    value.confirm()
+                }
+                action("取消", "secondary") { dismiss() }
+            }
+        }
+    }
+
+    fun finish(flags: String, depth: Int, overlay: Boolean): Array<Array<String>> {
+        val path = if (overlay) "$route/overlay" else route
+        val navigation =
+            flags +
+                (if (back != null && !overlay) ",guard" else "") +
+                (if (s.saving || s.busy && route.startsWith("connect/")) ",saving" else "")
+        val header =
+            arrayOf(
+                "page",
+                path,
+                title,
+                model.tab.toString(),
+                "",
+                "",
+                "",
+                navigation,
+                "",
+                depth.toString(),
+                if (overlay) "1" else "0",
+            )
+        if (s.message.isNotEmpty()) row("toast", s.message)
+        return arrayOf(header, *rows.toTypedArray())
+    }
+}

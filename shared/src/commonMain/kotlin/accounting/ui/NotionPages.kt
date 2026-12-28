@@ -163,7 +163,7 @@ fun SyncPage() {
     }
 }
 
-private fun describe(v: Version, b: Book, hide: Boolean): String {
+fun describe(v: Version, b: Book, hide: Boolean): String {
     val state = if (v.removed) "已删除 · " else ""
     fun Long.price(currency: String) =
         if (hide) "•••••• $currency" else "${Money.text(this,currency)} $currency"
@@ -284,7 +284,7 @@ fun ConnectSheet(mode: String) {
                 }
             }
             if (source.isBlank()) {
-                sources = api.discover(link)
+                sources = api.discover(created.ifBlank { link })
                 if (sources.size == 1) source = sources.first().id else return@network
             }
             val result = api.inspect(created.ifBlank { link }, source)
@@ -310,6 +310,12 @@ fun ConnectSheet(mode: String) {
                         else -> "新版数据库，并允许读取、插入和更新内容。"
                     }
             )
+            if (token.isBlank()) TextAction("打开 Notion 开发者门户") { s.host.openNotionConnections() }
+            if (s.legacyLink != null && token.isEmpty())
+                TextAction("使用本机已验证的旧库令牌") {
+                    token = s.host.secret("legacy").orEmpty()
+                    reset()
+                }
             Panel {
                 Input("内部连接令牌", token, "仅存入本机安全凭据库", secure = true) {
                     token = it
@@ -417,6 +423,8 @@ private fun LegacySheet() {
                 }
                 Gap()
             }
+            if (form.token.isBlank())
+                TextAction("打开 Notion 开发者门户") { s.host.openNotionConnections() }
             val find = form.sources.isEmpty() && form.link.isBlank()
             Action(
                 if (find) "查找已授权的旧库" else "只读检查",

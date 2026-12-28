@@ -1,0 +1,588 @@
+#pragma once
+
+#include "GlassLedger.h"
+#include "UiUi/Application/Window.h"
+#include "UiUi/Views/ActivityIndicatorView/ActivityIndicatorView.h"
+#include "UiUi/Views/Button/Button.h"
+#include "UiUi/Views/SegmentedControl/SegmentedControl.h"
+#include "UiUi/Views/Switch/Switch.h"
+#include "UiUi/Views/VisualEffectView/VisualEffectView.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+namespace ledger::rows {
+using namespace uiui;
+using ipr::Rect;
+using ipr::Size;
+using ViewPtr = std::shared_ptr<View>;
+
+inline std::optional<Rect> screenRect(const ViewPtr &view, Rect rect) {
+    if (!view || view->isHidden())
+        return {};
+    const auto window = view->window();
+    if (!window)
+        return {};
+    auto origin = view->convertDrawnPointToView(rect.origin, window);
+    auto end = view->convertDrawnPointToView(
+        {rect.origin.x + rect.size.width, rect.origin.y + rect.size.height}, window);
+    if (!origin || !end)
+        return {};
+    return Rect{origin->x, origin->y, end->x - origin->x, end->y - origin->y};
+}
+
+inline Rect screenRect(const ViewPtr &view) {
+    return view ? screenRect(view, view->bounds()).value_or(Rect{}) : Rect{};
+}
+
+struct Style {
+    std::shared_ptr<Glyphs> glyphs;
+    Event send;
+    double scale = 1;
+    bool dark = false, contrast = false, reduced = false, quick = false;
+
+    double type(double points) const { return std::round(points * scale * 2) / 2; }
+
+    Color primary() const { return dark ? Color(.97, .97, 1) : Color(.07, .075, .115); }
+
+    Color secondary() const {
+        if (contrast)
+            return primary();
+        return dark ? Color(.76, .77, .83) : Color(.315, .33, .405);
+    }
+
+    Color tone(std::string_view name) const {
+        if (name == "blue")
+            return dark ? Color(.35, .70, 1.) : Color(.015, .34, .80);
+        if (name == "danger" || name == "red")
+            return dark ? Color(1, .45, .44) : Color(.80, .10, .145);
+        if (name == "green")
+            return dark ? Color(.26, .88, .60) : Color(.015, .445, .275);
+        if (name == "orange")
+            return dark ? Color(1, .71, .32) : Color(.685, .34, .015);
+        if (name == "violet")
+            return dark ? Color(.79, .63, 1) : Color(.42, .23, .80);
+        if (name == "secondary")
+            return secondary();
+        return primary();
+    }
+};
+
+inline std::shared_ptr<Label> label(const ViewPtr &parent, const std::string &text, Rect frame, double size,
+                                    Color color, FontWeight weight = FontWeight::Regular,
+                                    TextAlignment alignment = TextAlignment::Left, size_t lines = 1) {
+    auto l = std::make_shared<Label>();
+    l->setUserInteractionEnabled(false);
+    l->setFont(Font::systemFont(size, weight));
+    l->setTextColor(color);
+    l->setTextAlignment(alignment);
+    l->setNumberOfLines(lines);
+    l->setLineBreakMode(lines ? LineBreakMode::TruncatingTail : LineBreakMode::WordWrapping);
+    l->setText(text);
+    l->setFrame(frame);
+    parent->addSubview(l);
+    return l;
+}
+
+inline double height(const std::string &text, double size, double width, size_t lines = 0,
+                     FontWeight weight = FontWeight::Regular) {
+    if (text.empty())
+        return 0;
+    auto l = std::make_shared<Label>();
+    l->setFont(Font::systemFont(size, weight));
+    l->setNumberOfLines(lines);
+    l->setLineBreakMode(lines ? LineBreakMode::TruncatingTail : LineBreakMode::WordWrapping);
+    l->setText(text);
+    return std::ceil(std::max(size * 1.35, l->sizeThatFits({std::max(1., width), 0}).height)) + 2;
+}
+
+inline double width(const std::string &text, double size, FontWeight weight = FontWeight::Regular) {
+    if (text.empty())
+        return 0;
+    auto l = std::make_shared<Label>();
+    l->setFont(Font::systemFont(size, weight));
+    l->setText(text);
+    return std::ceil(l->sizeThatFits({0, 0}).width) + 2;
+}
+
+inline void round(const ViewPtr &view, double radius) {
+    view->layer()->setCornerRadius(radius);
+    view->layer()->setCornerCurve(ipr::CornerCurve::Continuous);
+}
+
+inline ViewPtr block(const ViewPtr &parent, Rect frame, Color fill = {}, double radius = 0) {
+    auto v = std::make_shared<View>();
+    v->setFrame(frame);
+    v->setBackgroundColor(fill);
+    if (radius)
+        round(v, radius);
+    v->setUserInteractionEnabled(false);
+    parent->addSubview(v);
+    return v;
+}
+
+inline void glyph(const Style &style, const ViewPtr &parent, const std::string &name, Rect frame,
+                  Color color) {
+    auto image = style.glyphs->icon(name, int(frame.size.width));
+    if (!image)
+        return;
+    auto view = std::make_shared<ImageView>(image);
+    view->setTintColor(color);
+    view->setUserInteractionEnabled(false);
+    view->setContentGravity(ipr::ContentGravity::ResizeAspect);
+    view->setFrame(frame);
+    parent->addSubview(view);
+}
+
+struct Surface {
+    ViewPtr outer;
+    ViewPtr content;
+};
+
+// Only one backdrop per logical group. All text and controls live above that
+// backdrop. A high-contrast surface keeps the same geometry and actions.
+inline Surface glass(const Style &style, const ViewPtr &parent, Rect frame, double radius,
+                     std::optional<Color> tint = {}, bool interactive = false,
+                     std::optional<std::string> backdrop = {}) {
+    if (style.contrast) {
+        auto v =
+            block(parent, frame, tint.value_or(style.dark ? Color(.115, .12, .15) : Color::white()), radius);
+        v->setUserInteractionEnabled(true);
+        return {v, v};
+    }
+    auto material = GlassEffect::effectWithStyle(GlassEffectStyle::Regular);
+    material->setInteractive(interactive && !style.reduced);
+    if (tint)
+        material->setTintColor(tint);
+    auto view = std::make_shared<VisualEffectView>(material, std::move(backdrop));
+    view->setContinuousCornerRadius(radius);
+    view->setFrame(frame);
+    parent->addSubview(view);
+    if (tint) {
+        // This UiUi version uses the control tint for the lens, not the
+        // resting face. A translucent wash keeps the refraction visible.
+        view->contentView()->setBackgroundColor(tint->withAlphaComponent(style.dark ? .32 : .22));
+        round(view->contentView(), radius);
+    }
+    return {view, view->contentView()};
+}
+
+class RowControl final : public Control {
+  protected:
+    void stateDidChange() override {
+        Control::stateDidChange();
+        setAlpha(!isEnabled() ? .55 : isHighlighted() ? .59 : 1);
+    }
+};
+
+struct Target {
+    std::string key;
+    std::string value;
+    ViewPtr anchor;
+    std::optional<Rect> local;
+    std::optional<Rect> input;
+    std::shared_ptr<Label> editable;
+
+    Rect bounds() const { return local ? screenRect(anchor, *local).value_or(Rect{}) : screenRect(anchor); }
+};
+
+struct Cell {
+    double height = 0;
+    double leading = 0;
+    double trailing = 0;
+    double valueWidth = 0;
+    double titleHeight = 0;
+    double detailHeight = 0;
+    double valueHeight = 0;
+    bool stacked = false;
+};
+
+inline bool isQuickField(const Row &r, const Style &style) {
+    return style.quick &&
+           (r.kind == "category" ||
+            (r.kind == "input" && (r.title == "金额" || r.title.starts_with("备注") || r.has("decimal"))));
+}
+
+inline bool arrow(const Row &r) {
+    return r.has("tap") && !r.has("plain") && r.kind == "line";
+}
+
+// Measure first. A value that cannot fit alongside the title gets its own line,
+// rather than sacrificing the account name or clipping a monetary amount.
+inline Cell measure(const Row &r, const Style &s, double w) {
+    Cell m;
+    if (r.kind == "hint" || r.kind == "section") {
+        const bool section = r.kind == "section";
+        m.height = height(r.title, s.type(section ? 15 : 13.5), w - 16, 0,
+                          section ? FontWeight::Semibold : FontWeight::Regular) +
+                   (section ? 7 : 4);
+    } else if (r.kind == "gap")
+        m.height = std::clamp(r.index(), 0, 120);
+    else if (r.kind == "direction")
+        m.height = std::max(108., 85 + s.type(18));
+    else if (r.kind == "input" || r.kind == "category") {
+        m.leading = isQuickField(r, s) ? 52 : 17;
+        m.trailing = r.kind == "category" ? 48 : 17;
+        m.titleHeight = std::ceil(s.type(12.5) * 1.4);
+        m.valueHeight = std::ceil(s.type(17) * 1.45) + 3;
+        if (r.has("note") && !isQuickField(r, s))
+            m.valueHeight *= 2;
+        m.height = std::max(58., m.titleHeight + m.valueHeight + 13.);
+    } else if (r.kind == "hero") {
+        m.titleHeight = height(r.title, s.type(15), w - 40, 0, FontWeight::Medium);
+        m.valueHeight = std::min(43., s.type(32)) * 1.5;
+        m.detailHeight = height(r.detail, s.type(14), w - 40);
+        m.height = 42 + m.titleHeight + m.valueHeight + m.detailHeight;
+    } else if (r.kind == "action" || r.kind == "sticky") {
+        m.height = std::max(r.kind == "sticky" ? 55. : 49., s.type(17) * 1.5 + 18);
+    } else if (r.kind == "segment")
+        m.height = 52;
+    else if (r.kind == "calendar") {
+        m.titleHeight = r.title.empty() ? 0 : 30;
+        m.height = 44 + m.titleHeight;
+    } else if (r.kind == "chart") {
+        m.titleHeight = height(r.title, s.type(15), w - 36, 0, FontWeight::Medium);
+        m.height = 158 + m.titleHeight;
+    } else {
+        const bool toggle = r.kind == "toggle";
+        m.leading = r.icon.empty() ? 17 : 52;
+        m.trailing = toggle ? 84 : arrow(r) ? 36 : 17;
+        const double span = std::max(1., w - m.leading - m.trailing);
+        const double point = s.type(16.5);
+        const double valueSize = s.type(15.5);
+        m.valueWidth = toggle ? 0 : width(r.value, valueSize, FontWeight::Medium);
+        if (m.valueWidth && (m.valueWidth > span * .65 ||
+                             width(r.title, point, FontWeight::Medium) > span - m.valueWidth - 12)) {
+            m.stacked = true;
+            m.valueWidth = 0;
+            m.valueHeight = height(r.value, valueSize, span, 0, FontWeight::Medium);
+        }
+        m.titleHeight =
+            height(r.title, point, span - (m.valueWidth > 0 ? m.valueWidth + 10 : 0), 0, FontWeight::Medium);
+        m.detailHeight = height(r.detail, s.type(13.5), span);
+        const double gap = (m.stacked ? 3 : 0) + (m.detailHeight ? 3 : 0);
+        m.height = std::max(toggle ? 56. : 51., 21 + m.titleHeight + m.valueHeight + m.detailHeight + gap);
+    }
+    return m;
+}
+
+inline void tap(const std::shared_ptr<Control> &control, const Style &s, const Row &r, std::string value = {},
+                std::optional<Rect> input = {}) {
+    control->setEnabled(!r.has("disabled"));
+    control->addAction(
+        [send = s.send, key = r.key, value = std::move(value), input](auto view) {
+            auto rect = input ? screenRect(view, *input).value_or(Rect{}) : screenRect(view);
+            send(Node{key, value, rect});
+        },
+        ControlEvent::TouchUpInside);
+}
+
+struct ActionColors {
+    std::optional<Color> tint;
+    Color foreground;
+};
+
+inline ActionColors actionColors(const Style &s, const Row &r) {
+    if (r.has("disabled"))
+        return {{}, s.secondary().withAlphaComponent(s.contrast ? 1 : .76)};
+    const auto accent = [&](Color color, Color ink) {
+        return ActionColors{color, s.dark || s.contrast ? Color::white() : ink};
+    };
+    if (r.tone == "danger" || r.tone == "red")
+        return accent(Color(.79, .07, .125), Color(.55, .01, .05));
+    if (r.tone == "green")
+        return accent(Color(.01, .43, .28), Color(0, .32, .19));
+    if (r.kind == "sticky" || r.tone == "blue")
+        return accent(Color(.04, .32, .86), Color(.005, .19, .54));
+    return {{}, s.tone(r.tone)};
+}
+
+inline void actionContent(const ViewPtr &parent, const Style &s, const Row &r, double w, double h,
+                          std::vector<Target> &targets) {
+    auto button = std::make_shared<Button>(ButtonType::System);
+    button->setFrame({0, 0, w, h});
+    ButtonConfiguration config;
+    config.title = r.title;
+    config.titleFont = Font::systemFont(s.type(17), FontWeight::Semibold);
+    config.fontSize = s.type(17);
+    config.foregroundColor = actionColors(s, r).foreground;
+    config.contentInsets = {4, 14, 4, 14};
+    if (!r.icon.empty()) {
+        config.image = s.glyphs->icon(r.icon, 19);
+        config.imagePadding = 7;
+    }
+    // Avoid another 70% dimming on top of our disabled palette. Enabled
+    // buttons still receive native tracking and highlight feedback.
+    button->setAutomaticallyUpdatesConfiguration(!r.has("disabled"));
+    button->setConfiguration(config);
+    button->titleLabel()->setAdjustsFontSizeToFitWidth(true);
+    button->titleLabel()->setMinimumScaleFactor(.72);
+    tap(button, s, r);
+    parent->addSubview(button);
+    if (r.has("busy")) {
+        auto spinner = std::make_shared<ActivityIndicatorView>();
+        spinner->setFrame({w - 39, (h - 20) / 2, 20, 20});
+        spinner->setColor(s.secondary());
+        spinner->setUserInteractionEnabled(false);
+        parent->addSubview(spinner);
+        spinner->startAnimating();
+    }
+    targets.push_back({r.key, {}, button});
+}
+
+inline void directions(const ViewPtr &parent, const Style &s, const Row &r, double w, double h,
+                       std::vector<Target> &targets) {
+    for (int i = 0; i < 2; ++i) {
+        const auto active = r.index() == i;
+        const auto tint = s.tone(i == 0 ? "green" : "red");
+        const auto color = active ? tint : s.secondary();
+        const double caption = s.type(13.75);
+        const double y = (h - 56 - caption * 1.45 - 4) / 2;
+        const double x = w / 4.;
+        auto button = std::make_shared<RowControl>();
+        button->setFrame({i * w / 2., 0, w / 2., h});
+        parent->addSubview(button);
+        auto fill = active ? tint.withAlphaComponent(s.dark ? .29 : .135)
+                           : (s.dark ? Color::white().withAlphaComponent(.09)
+                                     : Color::white().withAlphaComponent(.72));
+        block(button, {x - 28, y, 56, 56}, fill, 28);
+        glyph(s, button, i == 0 ? "Plus" : "Close", {x - 13, y + 15, 26, 26}, color);
+        label(button, i == 0 ? "收入" : "支出", {3, y + 60, w / 2. - 6, caption * 1.45}, caption, color,
+              active ? FontWeight::Bold : FontWeight::Medium, TextAlignment::Center);
+        tap(button, s, r, std::to_string(i));
+        targets.push_back({r.key, std::to_string(i), button});
+    }
+}
+
+inline void field(const ViewPtr &parent, const Style &s, const Row &r, const Cell &m, double w,
+                  std::vector<Target> &targets, bool focused) {
+    const bool quick = isQuickField(r, s);
+    const bool category = r.kind == "category";
+    const bool empty = r.value.empty();
+    const bool compact = quick && !category && empty && !focused;
+    const double y = (m.height - m.titleHeight - m.valueHeight) / 2;
+    const double span = std::max(1., w - m.leading - m.trailing);
+    auto row = std::make_shared<RowControl>();
+    row->setFrame({0, 0, w, m.height});
+    parent->addSubview(row);
+    if (quick) {
+        const auto symbol = category || r.has("decimal") ? "Bars" : "Note";
+        glyph(s, row, symbol, {16, m.height / 2 - 11, 22, 22}, s.secondary());
+    }
+    if (category)
+        glyph(s, row, "Expand", {w - 34, m.height / 2 - 9, 18, 18}, s.secondary());
+    Rect box{m.leading, y + m.titleHeight, span, m.valueHeight};
+    const auto titleFrame =
+        compact ? Rect{m.leading, 0, span, m.height} : Rect{m.leading, y, span, m.titleHeight};
+    label(row, r.title, titleFrame, s.type(compact ? 16.5 : 12.5), focused ? s.tone("blue") : s.secondary());
+    const auto value =
+        label(row, empty ? r.detail : r.value, box, s.type(17), empty ? s.secondary() : s.primary(),
+              FontWeight::Regular, TextAlignment::Left, r.has("note") && !quick ? 2 : 1);
+    value->setHidden(compact || focused);
+    if (category) {
+        tap(row, s, r);
+        targets.push_back({r.key, {}, row});
+    } else {
+        tap(row, s, r, {}, box);
+        targets.push_back({r.key, {}, row, {}, box, value});
+    }
+}
+
+inline void segment(const ViewPtr &parent, const Style &s, const Row &r, double w, double h,
+                    std::vector<Target> &targets) {
+    const int count = int(r.extras.size());
+    if (count == 0)
+        return;
+    auto control = std::make_shared<SegmentedControl>();
+    // UiUi captures the titles for its moving lens. Inheriting vibrancy from
+    // the parent glass makes each title read from that very capture. Keep
+    // the stock lens and typography, with ordinary light/dark label colors.
+    TraitCollection traits;
+    traits.vibrancy = UserInterfaceVibrancy::None;
+    control->setTraitOverrides(traits);
+    std::vector<Segment> choices;
+    choices.reserve(count);
+    for (const auto &title : r.extras)
+        choices.push_back({title});
+    control->setSegments(std::move(choices));
+    control->setMomentary(r.index() < 0);
+    if (r.index() >= 0 && r.index() < count)
+        control->setSelectedSegmentIndex(r.index());
+    control->setFrame({6, (h - 38) / 2, w - 12, 38});
+    control->setEnabled(!r.has("disabled"));
+    control->addAction(
+        [send = s.send, key = r.key](auto sender) {
+            auto segmented = std::static_pointer_cast<SegmentedControl>(sender);
+            if (auto selected = segmented->selectedSegmentIndex())
+                send(Node{key, std::to_string(*selected), screenRect(sender)});
+        },
+        ControlEvent::ValueChanged);
+    parent->addSubview(control);
+    control->layoutIfNeeded();
+    auto frames = control->segmentFrames();
+    for (int i = 0; i < count; ++i) {
+        const double width = (w - 12) / count;
+        Rect target = i < frames.size() ? frames[i] : Rect{i * width, 0, width, 38};
+        targets.push_back({r.key, std::to_string(i), control, target});
+    }
+}
+
+inline void calendar(const ViewPtr &parent, const Style &s, const Row &r, const Cell &m, double w,
+                     std::vector<Target> &targets) {
+    const double dayWidth = (w - 12) / 7;
+    for (int i = 0; i < 7; ++i) {
+        const double x = 6 + i * dayWidth;
+        // The first week carries the seven Chinese (three-byte) weekday labels.
+        if (r.title.size() == 21)
+            label(parent, r.title.substr(i * 3, 3), {x, 5, dayWidth, 22}, std::min(16., s.type(12.5)),
+                  s.secondary(), FontWeight::Medium, TextAlignment::Center);
+        if (i >= r.extras.size() || r.extras[i].empty())
+            continue;
+        auto day = r.extras[i];
+        const bool populated = day.ends_with("·");
+        if (populated)
+            day.resize(day.size() - std::string_view("·").size());
+        auto button = std::make_shared<RowControl>();
+        button->setFrame({x, m.titleHeight, dayWidth, 44});
+        parent->addSubview(button);
+        const bool selected = r.index() == i;
+        const double disc = std::min(38., dayWidth - 1);
+        if (selected)
+            block(button, {(dayWidth - disc) / 2, 22 - disc / 2, disc, disc}, Color(.045, .35, .87),
+                  disc / 2);
+        const auto ink = selected ? Color::white() : s.primary();
+        label(button, day, {0, populated ? 2. : 4., dayWidth, 36}, std::min({dayWidth / 2., s.type(16), 21.}),
+              ink, selected ? FontWeight::Bold : FontWeight::Regular, TextAlignment::Center);
+        if (populated)
+            block(button, {dayWidth / 2 - 1.8, 32, 3.6, 3.6}, selected ? ink : s.tone("blue"), 1.8);
+        tap(button, s, r, std::to_string(i));
+        targets.push_back({r.key, std::to_string(i), button});
+    }
+}
+
+inline void chart(const ViewPtr &parent, const Style &s, const Row &r, const Cell &m, double w) {
+    const auto count = r.extras.size() / 2;
+    label(parent, r.title, {18, 12, w - 36, m.titleHeight}, s.type(15), s.primary(), FontWeight::Medium,
+          TextAlignment::Left, 0);
+    if (count == 0)
+        return;
+    std::vector<double> values;
+    double pos = 0, neg = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const double value = std::strtod(r.extras[i * 2 + 1].c_str(), nullptr);
+        values.push_back(std::isfinite(value) ? value : 0);
+        pos = std::max(pos, values.back());
+        neg = std::min(neg, values.back());
+    }
+    const double dx = (w - 32) / count, bar = std::min(36., dx * .68);
+    const double top = m.titleHeight + 23, unit = pos > neg ? 96. / (pos - neg) : 0;
+    const double baseline = top + (pos == neg ? 96 : pos * unit);
+    const int stride = std::max(1, int(std::ceil(40. / dx)));
+    block(parent, {16, baseline, w - 32, .6}, s.secondary().withAlphaComponent(.5));
+    for (size_t i = 0; i < count; ++i) {
+        const double cx = 16 + dx * (i + .5);
+        const double dy = values[i] * unit;
+        const auto hue = values[i] < 0 ? s.tone("red") : s.tone(r.tone);
+        if (dy != 0)
+            block(parent, {cx - bar / 2, baseline - std::max(0., dy), bar, std::max(1., std::abs(dy))},
+                  hue.withAlphaComponent(.88), std::min(5., bar * .33));
+        if (i % stride == 0)
+            label(parent, r.extras[i * 2], {cx - 19, top + 99, 38, 23}, std::min(13., s.type(11.5)),
+                  s.secondary(), FontWeight::Regular, TextAlignment::Center);
+    }
+}
+
+inline void line(const ViewPtr &parent, const Style &s, const Row &r, const Cell &m, double w,
+                 std::vector<Target> &targets) {
+    auto control = std::make_shared<RowControl>();
+    control->setFrame({0, 0, w, m.height});
+    parent->addSubview(control);
+    const bool toggle = r.kind == "toggle";
+    const auto ink = s.tone(r.tone);
+    const auto titleColor = r.value.empty() && r.icon.empty() ? ink : s.primary();
+    const double span = std::max(1., w - m.leading - m.trailing);
+    const double center = m.height / 2;
+    if (!r.icon.empty()) {
+        const auto symbolColor = r.tone == "normal" ? s.tone("blue") : ink;
+        block(control, {13, center - 15, 30, 30}, symbolColor.withAlphaComponent(s.dark ? .23 : .11), 9);
+        glyph(s, control, r.icon, {18, center - 10, 20, 20}, symbolColor);
+    }
+    double y = (m.height - m.titleHeight - m.valueHeight - m.detailHeight - (m.stacked ? 3 : 0) -
+                (m.detailHeight > 0 ? 3 : 0)) /
+               2;
+    label(control, r.title,
+          {m.leading, y, std::max(1., span - (m.valueWidth ? m.valueWidth + 10 : 0)), m.titleHeight},
+          s.type(16.5), titleColor, FontWeight::Medium, TextAlignment::Left, 0);
+    y += m.titleHeight;
+    if (toggle) {
+        auto sw = std::make_shared<Switch>();
+        const auto fit = sw->sizeThatFits({});
+        sw->setFrame({w - 16 - fit.width, center - fit.height / 2, fit.width, fit.height});
+        sw->setOn(r.index() == 1);
+        sw->setEnabled(!r.has("disabled"));
+        sw->setOnTintColor(s.tone("green"));
+        sw->addAction(
+            [send = s.send, key = r.key](auto sender) {
+                send(Node{key, std::static_pointer_cast<Switch>(sender)->isOn() ? "1" : "0",
+                          screenRect(sender)});
+            },
+            ControlEvent::ValueChanged);
+        control->addSubview(sw);
+    } else if (!r.value.empty()) {
+        const auto valueColor = r.tone == "normal" ? s.secondary() : ink;
+        const Rect frame = m.stacked ? Rect{m.leading, y + 3, span, m.valueHeight}
+                                     : Rect{w - m.trailing - m.valueWidth, 0, m.valueWidth + 1, m.height};
+        label(control, r.value, frame, s.type(15.5), valueColor, FontWeight::Medium,
+              m.stacked ? TextAlignment::Left : TextAlignment::Right, m.stacked ? 0 : 1);
+        if (m.stacked)
+            y += m.valueHeight + 3;
+    }
+    if (m.detailHeight > 0)
+        label(control, r.detail, {m.leading, y + 3, span, m.detailHeight}, s.type(13.5), s.secondary(),
+              FontWeight::Regular, TextAlignment::Left, 0);
+    if (arrow(r))
+        glyph(s, control, "Right", {w - 26, center - 7.5, 15, 15}, s.secondary().withAlphaComponent(.72));
+    if (r.has("tap"))
+        tap(control, s, r);
+    else
+        control->setUserInteractionEnabled(false);
+    targets.push_back({r.key, {}, control});
+}
+
+inline void build(const ViewPtr &parent, const Style &s, const Row &r, const Cell &m, double w,
+                  std::vector<Target> &targets, bool focused) {
+    if (r.kind == "input" || r.kind == "category")
+        return field(parent, s, r, m, w, targets, focused);
+    if (r.kind == "action" || r.kind == "sticky")
+        return actionContent(parent, s, r, w, m.height, targets);
+    if (r.kind == "segment")
+        return segment(parent, s, r, w, m.height, targets);
+    if (r.kind == "direction")
+        return directions(parent, s, r, w, m.height, targets);
+    if (r.kind == "calendar")
+        return calendar(parent, s, r, m, w, targets);
+    if (r.kind == "hint" || r.kind == "section") {
+        const bool section = r.kind == "section";
+        const auto color = r.tone == "normal" ? s.secondary() : s.tone(r.tone);
+        label(parent, r.title, {8, 0, std::max(1., w - 16), m.height}, s.type(section ? 15 : 13.5), color,
+              section ? FontWeight::Semibold : FontWeight::Regular, TextAlignment::Left, 0);
+    } else if (r.kind == "hero") {
+        const double inset = 20, span = std::max(1., w - 2 * inset);
+        label(parent, r.title, {inset, 17, span, m.titleHeight}, s.type(15), s.secondary(),
+              FontWeight::Medium, TextAlignment::Left, 0);
+        auto value = label(parent, r.value, {inset, 20 + m.titleHeight, span, m.valueHeight},
+                           std::min(43., s.type(32)), s.tone(r.tone), FontWeight::Bold);
+        value->setAdjustsFontSizeToFitWidth(true);
+        value->setMinimumScaleFactor(.50);
+        if (!r.detail.empty())
+            label(parent, r.detail, {inset, m.height - 17 - m.detailHeight, span, m.detailHeight}, s.type(14),
+                  s.secondary(), FontWeight::Regular, TextAlignment::Left, 0);
+    } else if (r.kind == "chart")
+        chart(parent, s, r, m, w);
+    else if (r.kind != "gap")
+        return line(parent, s, r, m, w, targets);
+    else
+        return;
+    targets.push_back({r.key, {}, parent});
+}
+} // namespace ledger::rows

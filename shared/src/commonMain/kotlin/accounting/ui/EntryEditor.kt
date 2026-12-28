@@ -11,7 +11,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.datetime.*
 
-internal fun Book.pickPrice(
+fun Book.pickPrice(
     code: String,
     date: LocalDate,
     value: String,
