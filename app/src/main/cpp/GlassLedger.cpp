@@ -1,11 +1,12 @@
 #include "GlassLedger.h"
+#include "Scene/GradientLayer.h"
+#include "ChoiceMenu.h"
 #include "LedgerRows.h"
 #include "UiUi/Controllers/NavigationController/NavigationController.h"
 #include "UiUi/Controllers/Presentation/SheetPresentationController.h"
 #include "UiUi/Views/ScrollView/ScrollView.h"
 #include "UiUi/Views/TabBar/TabBar.h"
 #include <array>
-#include <atomic>
 #include <charconv>
 
 namespace ledger {
@@ -67,9 +68,9 @@ bool bare(const Row &row) {
     return row.kind == "hint" || row.kind == "section" || row.kind == "gap";
 }
 
-std::string newBackdropSpace() {
-    static std::atomic<unsigned> next{0};
-    return "notion.rows." + std::to_string(++next) + ".";
+bool standalone(const Row &row) {
+    return bare(row) || row.kind == "direction" || row.kind == "segment" || row.kind == "period" ||
+           row.has("amount");
 }
 
 struct Block {
@@ -78,8 +79,6 @@ struct Block {
     Rect frame{};
     Surface surface;
     std::vector<Target> targets;
-    std::optional<std::string> backdrop;
-    bool inForm = false;
 
     void unmount() {
         if (surface.outer)
@@ -97,7 +96,8 @@ struct Block {
             if (rows[i] == next[i])
                 continue;
             const auto &r = next[i];
-            if (r.kind != "segment" && r.kind != "toggle" && !(r.kind == "input" && r.key == focus))
+            if (r.kind != "segment" && r.kind != "direction" && r.kind != "toggle" && r.kind != "category" &&
+                !(r.kind == "input" && r.key == focus))
                 return false;
             Row comparable = rows[i];
             comparable.value = r.value;
@@ -117,9 +117,9 @@ struct Block {
                                       [&](auto &target) { return target.key == item.key; });
                 if (t == targets.end())
                     continue;
-                if (item.kind == "input") {
-                    // The EditText owns the composing region. Do not recreate or
-                    // measure its entire group for every keystroke.
+                if (item.kind == "input" || item.kind == "category") {
+                    // Preserve the composing text and any touch already held on the
+                    // category row while Kotlin updates its default after a switch.
                     if (t->editable)
                         t->editable->setText(item.value);
                 } else if (auto segment = std::dynamic_pointer_cast<SegmentedControl>(t->anchor)) {
@@ -145,18 +145,21 @@ struct Block {
         const auto &first = rows.front();
         if (first.kind == "gap")
             return;
-        if (bare(first)) {
-            auto v = block(parent, frame);
-            surface = {v, v};
+        // Like an inset grouped list, content stays opaque under the scrolling
+        // navigation / action layer. A lens owns its own material exactly once.
+        if (first.kind == "sticky" && !first.has("disabled")) {
+            surface =
+                glass(style, parent, frame, frame.size.height / 2, actionColors(style, first).tint, true);
         } else {
             const bool action = first.kind == "action" || first.kind == "sticky";
-            const double radius = action                       ? frame.size.height / 2
-                                  : isQuickField(first, style) ? 17
-                                  : first.kind == "direction"  ? 25
-                                                               : 22;
-            surface =
-                glass(style, parent, frame, radius, action ? actionColors(style, first).tint : std::nullopt,
-                      action && !first.has("disabled"), backdrop);
+            auto fill = standalone(first) ? Color{} : style.group();
+            if (action)
+                fill = first.has("disabled") ? style.inactive()
+                                             : actionColors(style, first).tint.value_or(style.group());
+            const auto radius = action ? frame.size.height / 2 : standalone(first) ? 0. : 24.;
+            auto v = block(parent, frame, fill, radius);
+            v->setUserInteractionEnabled(!bare(first));
+            surface = {v, v};
         }
         double y = 0;
         for (size_t i = 0; i < rows.size(); ++i) {
@@ -167,8 +170,7 @@ struct Block {
             surface.content->addSubview(area);
             if (i > 0 && r.kind != "calendar" && rows[i - 1].kind != "calendar") {
                 const auto inset = std::max(16., m.leading);
-                block(area, {inset, 0, std::max(1., frame.size.width - inset - 14), .5},
-                      style.secondary().withAlphaComponent(style.contrast ? .7 : .28));
+                block(area, {inset, 0, std::max(1., frame.size.width - inset - 16), .5}, style.separator());
             }
             build(area, style, r, m, frame.size.width, targets, r.key == focus);
             y += m.height;
@@ -182,10 +184,6 @@ struct Block {
 class Body final : public View, public ScrollViewDelegate {
   public:
     void install(const std::shared_ptr<Body> &self) {
-        wallpaper_ = std::make_shared<ImageView>();
-        wallpaper_->setContentGravity(ipr::ContentGravity::Resize);
-        wallpaper_->setUserInteractionEnabled(false);
-        addSubview(wallpaper_);
         scroll_ = std::make_shared<ScrollView>();
         scroll_->setDelegate(self);
         scroll_->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
@@ -193,6 +191,13 @@ class Body final : public View, public ScrollViewDelegate {
         scroll_->setDirectionalLockEnabled(true);
         scroll_->setClipsToBounds(true);
         addSubview(scroll_);
+        // UiUi handles the top scroll edge. Fade only the last strip of
+        // scrolling content under our custom bottom navigation and action.
+        edge_ = block(shared_from_this(), {});
+        edgeFade_ = std::make_shared<ipr::GradientLayer>();
+        edgeFade_->setStartPoint({.5, 0});
+        edgeFade_->setEndPoint({.5, 1});
+        edge_->layer()->addSublayer(edgeFade_);
     }
 
     void bind(const Page &page, const std::shared_ptr<Glyphs> &glyphs, Event send, bool atRoot) {
@@ -221,25 +226,21 @@ class Body final : public View, public ScrollViewDelegate {
                   atRoot && page.header.has("quick")};
         route_ = page.header.key;
         tab_ = page.header.index();
+        setBackgroundColor(style_.canvas());
         if (appearance) {
-            setBackgroundColor(style_.dark ? Color(.05, .06, .09) : Color(.955, .955, .99));
-            wallpaper_->setImage(glyphs->background(style_.dark));
-            wallpaper_->setHidden(style_.contrast);
+            const auto color = style_.canvas().components(traitCollection());
+            auto stop = [color](float alpha) {
+                return ipr::Color{color.red, color.green, color.blue, alpha};
+            };
+            edgeFade_->setColors({stop(0), stop(.28f), stop(.60f), stop(.84f), stop(.98f)});
         }
+        // Direct contact should lift the selection before the finger moves.
+        // Keep normal scroll arbitration on forms and long lists.
+        scroll_->setDelaysContentTouches(!style_.quick);
         if (appearance || changedRoute) {
             for (auto &group : groups_)
                 group.unmount();
             groups_.clear();
-            if (form_) {
-                form_->removeFromSuperview();
-                form_.reset();
-            }
-            if (style_.quick && !style_.contrast) {
-                // Share the optical contour of the four adjacent form surfaces,
-                // keeping the original gaps and each control's own hit area.
-                form_ = std::make_shared<VisualEffectView>(GlassContainerEffect::effectWithSpacing(0));
-                scroll_->addSubview(form_);
-            }
             sticky_.unmount();
             toast_.unmount();
             layoutWidth_ = 0;
@@ -372,12 +373,11 @@ class Body final : public View, public ScrollViewDelegate {
         if (b.size.width < 1 || b.size.height < 1 || !style_.glyphs)
             return;
         layingOut_ = true;
-        wallpaper_->setFrame(b);
         const auto safe = safeAreaInsets();
         const double w = std::max(1., b.size.width - safe.left - safe.right);
         const double h = std::max(1., b.size.height - safe.top - safe.bottom);
         const auto center = safe.left + w / 2;
-        const double gutter = w > 360 ? 17 : 12;
+        const double gutter = w > 360 ? 17 : 14;
         const auto width = std::max(1., std::min(w - 2 * gutter, 640.));
         double floor = b.size.height - safe.bottom - 10;
         // Keep the original one-tap commit above the IME, without squeezing
@@ -415,6 +415,9 @@ class Body final : public View, public ScrollViewDelegate {
         if (needsMeasure_ || width != layoutWidth_ || scrollWidth_ != w)
             plan(width, w);
         const double padding = std::max(0., h - viewport_);
+        edge_->setHidden(padding < 24 || contentHeight_ <= viewport_);
+        edge_->setFrame({safe.left, floor - 16, w, padding + 16});
+        edgeFade_->setFrame(edge_->bounds());
         scroll_->setVerticalScrollIndicatorInsets({0, 0, padding, 0});
         scroll_->setContentSize({w, contentHeight_ + padding});
         const double end = std::max(0., scroll_->maximumContentOffset().y);
@@ -457,7 +460,7 @@ class Body final : public View, public ScrollViewDelegate {
         for (auto &g : groups_) {
             const auto y = g.frame.origin.y;
             if (y < end && y + g.frame.size.height > begin)
-                g.mount(g.inForm ? form_->contentView() : scroll_, style_, focus_);
+                g.mount(scroll_, style_, focus_);
             else if (g.surface.outer)
                 g.unmount();
         }
@@ -467,30 +470,28 @@ class Body final : public View, public ScrollViewDelegate {
         auto old = std::move(groups_);
         groups_.clear();
         const bool resized = w != layoutWidth_;
-        double y = style_.quick ? 22 : 12;
-        double formBottom = 0;
+        double y = style_.quick ? 23 : 16;
         for (size_t i = 0; i < rows_.size();) {
             const auto &r = rows_[i];
-            const bool field = isQuickField(r, style_);
-            const auto width = std::max(1., w - (field ? (w > 325 ? 32 : 16) : 0));
+            const auto width = w;
             size_t end = i + 1;
-            // Bound each backing texture on very long imports or currency pickers.
-            if (!r.group.empty() && !bare(r) && r.kind != "action")
-                while (end < rows_.size() && end < i + 10 && rows_[end].group == r.group &&
-                       !bare(rows_[end]) && rows_[end].kind != "action")
+            // Bound each mounted batch on long imports or currency pickers.
+            if (!r.group.empty() && !standalone(r) && r.kind != "action")
+                while (end < rows_.size() && end < i + 20 && rows_[end].group == r.group &&
+                       !standalone(rows_[end]) && rows_[end].kind != "action")
                     ++end;
             std::vector<Row> batch(rows_.begin() + i, rows_.begin() + end);
             const size_t n = groups_.size();
             if (i > 0) {
                 const auto &last = rows_[i - 1];
-                if (last.kind == "direction")
-                    y += 30;
+                if (last.kind == "direction" || last.has("amount"))
+                    y += 14;
                 else if (last.kind == "section" || r.kind == "hint" || last.kind == "hint")
                     y += 6;
                 else if (r.kind == "section")
                     y += 17;
                 else if (last.kind != "gap" && r.kind != "gap")
-                    y += field ? 16 : 12;
+                    y += r.kind == "line" && last.kind == "line" ? 24 : 14;
             }
             Block group;
             if (!resized && n < old.size() && old[n].frame.size.width == width &&
@@ -507,26 +508,12 @@ class Body final : public View, public ScrollViewDelegate {
             }
             group.frame.origin = {(scrollWidth - width) / 2, y};
             group.frame.size.width = width;
-            // Share a capture only among nearby siblings. A single page-wide
-            // group would span distant surfaces and include unused texture area.
-            const bool inForm = form_ && (field || r.kind == "direction");
-            std::optional<std::string> backdrop;
-            if (!inForm && !bare(r) && r.kind != "action" && group.frame.size.height <= 400)
-                backdrop = space_ + std::to_string(int(y / 440));
-            if (inForm != group.inForm || backdrop != group.backdrop)
-                group.unmount();
-            group.inForm = inForm;
-            group.backdrop = std::move(backdrop);
             y += group.frame.size.height;
-            if (inForm)
-                formBottom = y;
             groups_.push_back(std::move(group));
             i = end;
         }
         for (auto &unused : old)
             unused.unmount();
-        if (form_)
-            form_->setFrame({0, 0, scrollWidth, formBottom});
         layoutWidth_ = w;
         scrollWidth_ = scrollWidth;
         contentHeight_ = y + 14;
@@ -563,10 +550,9 @@ class Body final : public View, public ScrollViewDelegate {
     double layoutWidth_ = 0, scrollWidth_ = 0, contentHeight_ = 0, viewport_ = 0;
     std::vector<Row> rows_;
     std::vector<Block> groups_;
-    std::shared_ptr<ImageView> wallpaper_;
     std::shared_ptr<ScrollView> scroll_;
-    std::shared_ptr<VisualEffectView> form_;
-    const std::string space_ = newBackdropSpace();
+    ViewPtr edge_;
+    std::shared_ptr<ipr::GradientLayer> edgeFade_;
     std::shared_ptr<TabBar> tabs_;
     std::optional<Row> pinned_, message_;
     Block sticky_;
@@ -778,6 +764,15 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             }
             dismissing = false;
         }
+        if (menu) {
+            if (!pending || menu->matches(pending->header)) {
+                pending.reset();
+                return menu->moving();
+            }
+            if (menu->close(!pending->reduceMotion))
+                return true;
+            menu.reset();
+        }
         if (!pending) {
             const auto visible = current();
             return visible && visible->updateBackIndicator();
@@ -797,6 +792,27 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             sheet->dismiss(animated);
             return true;
         }
+        if (!sheet && overlay && !modal && header.extras.size() > 2 && !header.extras[2].empty()) {
+            const auto window = main->view()->window();
+            if (window) {
+                for (const auto &anchor : current()->nodes()) {
+                    if (anchor.key != header.extras[2])
+                        continue;
+                    const Style style{glyphs,
+                                      send,
+                                      pending->scale,
+                                      pending->dark,
+                                      pending->highContrast,
+                                      pending->reduceMotion};
+                    menu = ChoiceMenu::present(window, anchor.bounds, style, *pending);
+                    if (menu) {
+                        pending.reset();
+                        return true;
+                    }
+                    break;
+                }
+            }
+        }
         if (!sheet && wantsSheet) {
             sheet = makeNavigation(false);
             sheetDepth = 0;
@@ -806,8 +822,11 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             sheet->setModalInPresentation(guarded);
             sheet->setModalPresentationStyle(PresentationStyle::PageSheet);
             current()->bind(*pending, false, true);
-            if (auto presentation = sheet->sheetPresentationController())
-                presentation->setPrefersGrabberVisible(!guarded);
+            if (auto presentation = sheet->sheetPresentationController()) {
+                // A single-height editor closes with the real navigation item or a swipe.
+                presentation->setDetents({SheetPresentationController::Detent::large()});
+                presentation->setPrefersGrabberVisible(false);
+            }
             pending.reset();
             main->present(sheet, animated);
             return true;
@@ -821,7 +840,7 @@ class GlassLedger::State final : public NavigationControllerDelegate,
         if (sheet && sheet->isModalInPresentation() != guarded) {
             sheet->setModalInPresentation(guarded);
             if (auto presentation = sheet->sheetPresentationController())
-                presentation->setPrefersGrabberVisible(!guarded);
+                presentation->setPrefersGrabberVisible(false);
         }
         const bool root = !wantsSheet && next == 0;
         const bool close = wantsSheet && next == 0;
@@ -856,13 +875,15 @@ class GlassLedger::State final : public NavigationControllerDelegate,
     Event send;
     std::shared_ptr<Glyphs> glyphs;
     Navigation main, sheet;
+    std::unique_ptr<ChoiceMenu> menu;
     std::optional<Page> pending;
     int mainDepth = 0, sheetDepth = 0;
     bool dismissing = false, standaloneOverlay = false;
 };
 
 GlassLedger::GlassLedger(Event event, PathLookup path)
-    : state_(std::make_shared<State>(std::move(event), std::move(path))) {}
+    : state_(std::make_shared<State>(std::move(event), std::move(path))) {
+}
 
 GlassLedger::~GlassLedger() = default;
 
@@ -885,6 +906,8 @@ std::vector<Node> GlassLedger::nodes() {
     if (state_->pending || (state_->main && state_->main->isTransitioning()) ||
         (state_->sheet && state_->sheet->isTransitioning()))
         return {};
+    if (state_->menu)
+        return state_->menu->nodes();
     auto active = state_->current();
     return active ? active->nodes() : std::vector<Node>{};
 }
@@ -901,6 +924,8 @@ void GlassLedger::focus(const std::string &key) {
 }
 
 bool GlassLedger::scroll(bool forward) {
+    if (state_->menu)
+        return false;
     if (auto page = state_->current())
         return page->body()->scroll(forward);
     return false;

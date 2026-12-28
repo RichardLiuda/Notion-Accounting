@@ -9,12 +9,16 @@ internal fun GlassPage.quickScreen() {
     top("账户与转账", "Wallet") { s.host.open("accounts", "账户", false) }
     top("详细记账", "Note") { form.details() }
     direction(form.expense) { if (!s.saving) form.expense = it }
-    input("金额", form.amount, "金额", "decimal", !s.saving) { form.amount = it }
+    quickAmount(form.amount, form.account.currency, !s.saving) { form.amount = it }
     if (form.error.isNotBlank()) hint(form.error, "red")
-    category(form.category, form.tags) { if (!s.saving) form.category = it }
-    input("备注（可选）", form.note, "备注（可选）", "note", !s.saving) { form.note = it }
-    if (book.activeAccounts.size > 1 || form.account.currency != book.settings.base) {
-        picker("账户", form.account.id, book.activeAccounts.choices()) { form.selectedAccount = it }
+    group {
+        category(form.category, form.tags) { if (!s.saving) form.category = it }
+        input("备注（可选）", form.note, "可选", "note,trailing", !s.saving) { form.note = it }
+        if (book.activeAccounts.size > 1 || form.account.currency != book.settings.base) {
+            picker("账户", form.account.id, book.activeAccounts.choices()) {
+                form.selectedAccount = it
+            }
+        }
     }
     if (s.demo) {
         line("示例账本", "退出体验", icon = "Star", tone = "orange") { s.demoMode(false) }
@@ -36,7 +40,7 @@ internal fun GlassPage.quickScreen() {
                 s.host.open("plans", "计划", false)
             }
     }
-    sticky(if (s.saving) "保存中" else form.label, if (form.expense) "red" else "blue", form.ready) {
+    sticky(if (s.saving) "保存中" else form.label, if (form.expense) "blue" else "green", form.ready) {
         form.submit()
     }
 }

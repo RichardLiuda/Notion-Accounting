@@ -9,6 +9,7 @@ import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
@@ -126,17 +127,25 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
         Column(Modifier.fillMaxSize().background(colors.canvas)) {
             Row(
                 Modifier.fillMaxWidth()
-                    .padding(start = 14.dp, end = 14.dp, top = 7.dp, bottom = 3.dp),
+                    .padding(
+                        start = if (root) pageInset else 14.dp,
+                        end = pageInset,
+                        top = 10.dp,
+                        bottom = 6.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (!root) Round(Symbol.Left, "返回", colors.blue, colors.paper) { vm.close() }
+                if (!root)
+                    Round(Symbol.Left, "返回", colors.text, colors.paper, diameter = 44) {
+                        vm.close()
+                    }
                 Label(
                     if (item.route == "quick") "添加交易" else item.title,
-                    if (root) 31 else 20,
+                    if (root) 32 else 19,
                     weight = bold,
                     modifier =
                         Modifier.weight(1f)
-                            .padding(horizontal = if (root) 5.dp else 10.dp)
+                            .padding(horizontal = if (root) 0.dp else 10.dp)
                             .then(
                                 if (item.route == Pages.QUICK)
                                     Modifier.focusRequester(titleFocus).focusable()
@@ -145,19 +154,20 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
                             .semantics { heading() },
                     lines = 2,
                 )
-                if (item.route == "quick") {
-                    Round(
-                        Symbol.Wallet,
-                        "账户与转账",
-                        colors.text,
-                        colors.paper,
-                        size = 21,
-                        diameter = 41,
+                if (item.route == Pages.QUICK) {
+                    Row(
+                        Modifier.shadow(2.dp, CircleShape).background(colors.paper),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        vm.open("accounts", "账户", false)
+                        Round(Symbol.Wallet, "账户与转账", colors.text, size = 22) {
+                            vm.open(Pages.ACCOUNTS, "账户", false)
+                        }
+                        Round(Symbol.Calendar, "计划", colors.text, size = 22) {
+                            vm.open(Pages.PLANS, "计划", false)
+                        }
                     }
-                } else if (root) {
-                    Round(Symbol.Plus, "记一笔", Color.White, actionBlue, 25, 42) { vm.select(0) }
+                } else if (item.route == Pages.REPORT || item.route == Pages.BOOK) {
+                    Round(Symbol.Plus, "记一笔", colors.text, colors.paper, 25, 44) { vm.select(0) }
                 }
             }
             Box(
@@ -165,7 +175,7 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
                     .padding(
                         bottom =
                             if (item.route == "quick" && WindowInsets.ime.getBottom(density) == 0)
-                                94.dp
+                                84.dp
                             else 0.dp
                     )
             ) {
@@ -241,11 +251,11 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
             Box(
                 Modifier.align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = 19.dp, vertical = 10.dp)
+                    .padding(horizontal = pageInset, vertical = 10.dp)
                     .widthIn(max = 500.dp)
                     .fillMaxWidth()
                     .shadow(
-                        17.dp,
+                        11.dp,
                         shape,
                         ambientColor = Color.Black.copy(.24f),
                         spotColor = Color.Black.copy(.22f),
@@ -253,7 +263,7 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
                     .clip(shape)
                     .onGloballyPositioned { origin = it.positionInRoot() }
                     .border(
-                        1.dp,
+                        .7.dp,
                         Brush.verticalGradient(
                             listOf(
                                 Color.White.copy(if (colors.dark) .3f else .94f),
@@ -281,26 +291,28 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
                             }
                     )
                 }
-                Row(
-                    Modifier.fillMaxWidth()
-                        .background(
-                            colors.paper.copy(if (opaque) .98f else if (colors.dark) .81f else .74f)
-                        )
-                        .padding(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                SelectionTrack(
+                    count = symbols.size,
+                    selected = vm.tab,
+                    tint = colors.text.copy(alpha = if (colors.dark) .13f else .065f),
+                    modifier =
+                        Modifier.fillMaxWidth()
+                            .background(
+                                colors.paper.copy(
+                                    if (opaque) 1f else if (colors.dark) .82f else .73f
+                                )
+                            )
+                            .padding(5.dp),
+                    onSelect = { vm.tab = it },
+                ) { preview ->
                     symbols.forEachIndexed { index, symbol ->
-                        val chosen = vm.tab == index
+                        val chosen = preview == index
                         val tint = if (chosen) colors.blue else colors.text
                         Column(
                             Modifier.weight(1f)
                                 .heightIn(min = 56.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (chosen) colors.blue.copy(.105f) else Color.Transparent
-                                )
-                                .clickable(role = Role.Tab) { vm.tab = index }
-                                .semantics(mergeDescendants = true) { selected = chosen }
+                                .selectable(vm.tab == index, role = Role.Tab) { vm.tab = index }
                                 .padding(vertical = 5.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
@@ -308,7 +320,7 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
                             IconLine(symbol, tint, 23, if (chosen) 2.35f else 1.85f)
                             Gap(3)
                             Label(
-                                if (index == 0) "添加" else Pages.titles[index],
+                                Pages.titles[index],
                                 12,
                                 tint,
                                 if (chosen) bold else medium,
@@ -320,21 +332,34 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
         }
     }
     mounted?.let { sheet ->
+        val connection = sheet.route.startsWith("connect/")
         ModalBottomSheet(
             onDismissRequest = { if (!vm.session.saving) vm.modal = null },
             sheetState = sheetState,
             properties =
                 ModalBottomSheetProperties(
                     securePolicy =
-                        if (sheet.route.startsWith("connect/")) SecureFlagPolicy.SecureOn
-                        else SecureFlagPolicy.Inherit
+                        if (connection) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
                 ),
             containerColor = colors.canvas,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = null,
             contentWindowInsets = { WindowInsets.navigationBars },
         ) {
-            Box(Modifier.fillMaxHeight(.94f).fillMaxWidth()) {
+            val bounds = Modifier.fillMaxHeight(.94f).fillMaxWidth()
+            // Older Android windows can focus a prefilled field as the dialog appears.
+            // Keep the status rows visible until the user actually chooses an input.
+            val content =
+                if (connection) {
+                    val start = remember(sheet) { FocusRequester() }
+                    val keyboard = LocalSoftwareKeyboardController.current
+                    LaunchedEffect(sheet) {
+                        start.requestFocus()
+                        keyboard?.hide()
+                    }
+                    bounds.focusRequester(start).focusable()
+                } else bounds
+            Box(content) {
                 LedgerContent(sheet.route, messages = active != null)
             }
         }

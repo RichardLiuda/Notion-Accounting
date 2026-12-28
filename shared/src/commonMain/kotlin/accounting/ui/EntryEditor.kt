@@ -112,7 +112,7 @@ fun EntryEditor(route: String) {
     val totalRefunded =
         if (refund) b.entries.filter { it.refundOf == key }.sumOf { it.minor } else 0L
     val choices = b.accounts.filter { !it.hidden || reference?.involves(it.id) == true }
-    val dirs = listOf(Direction.EXPENSE, Direction.INCOME, Direction.TRANSFER)
+    val dirs = listOf(Direction.INCOME, Direction.EXPENSE, Direction.TRANSFER)
     val fixed =
         posting ||
             refund ||

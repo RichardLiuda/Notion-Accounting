@@ -61,6 +61,8 @@ final class Coordinator: NSObject, ObservableObject, MobileHost, UNUserNotificat
         return AppleClient(host: self, path: directory.appendingPathComponent("ledger-v2.db").path)
     }()
 
+    fileprivate lazy var quickModel = QuickModel(client: client)
+
     override init() {
         super.init()
         notices.delegate = self
@@ -236,41 +238,317 @@ struct LedgerScreen: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIViewController, context: Context) {}
 }
 
+/// Owns no second draft. SwiftUI writes to the shared capture immediately, while Room saves,
+/// recovery, and edits from other tabs arrive on the main queue through the client observer.
+private final class QuickModel: ObservableObject {
+    private let client: AppleClient
+    @Published private(set) var state: AppleQuickState?
+
+    private var observing = false
+
+    init(client: AppleClient) {
+        self.client = client
+    }
+
+    func resume() {
+        guard !observing else { return }
+        observing = true
+        client.observeQuick { [weak self] in self?.state = $0 }
+    }
+
+    func pause() {
+        guard observing else { return }
+        observing = false
+        client.stopObservingQuick()
+    }
+
+    deinit { pause() }
+
+    func binding<Value>(
+        _ capture: QuickCapture, _ key: ReferenceWritableKeyPath<QuickCapture, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { capture[keyPath: key] },
+            set: { value in
+                guard self.state?.capture === capture, self.state?.saving == false else { return }
+                self.objectWillChange.send()
+                capture[keyPath: key] = value
+            })
+    }
+}
+
+private struct QuickForm: View {
+    @ObservedObject var coordinator: Coordinator
+    @ObservedObject var model: QuickModel
+    @Environment(\.locale) private var locale
+    @ScaledMetric(relativeTo: .largeTitle) private var amountSize: CGFloat = 48.0
+    @FocusState private var focus: Field?
+    private enum Field { case amount, note }
+
+    var body: some View {
+        ZStack {
+            if let state = model.state, state.failed {
+                VStack(spacing: 12) {
+                    Label("无法打开本地账本", systemImage: "folder.badge.questionmark").font(.headline)
+                    Text("原文件已保留。请检查存储空间后重试。").foregroundStyle(.secondary)
+                    Button("重试") { coordinator.client.retryLoad() }.buttonStyle(.bordered)
+                }
+                .padding()
+            } else if let state = model.state, let capture = state.capture {
+                SwiftUI.Form {
+                    Section {
+                        VStack(spacing: 24) {
+                            Picker("收支方向", selection: model.binding(capture, \.expense)) {
+                                Text("收入").tag(false)
+                                Text("支出").tag(true)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .accessibilityIdentifier("quick-direction")
+
+                            amountField(state, capture)
+                        }
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    }
+                    Section {
+                        Picker("分类", selection: model.binding(capture, \.category)) {
+                            ForEach(capture.tags, id: \.self) { Text($0).tag($0) }
+                        }
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("quick-category")
+                        HStack(spacing: 12) {
+                            Text("备注").fixedSize()
+                            TextField("选填", text: model.binding(capture, \.note))
+                                .focused($focus, equals: .note)
+                                .multilineTextAlignment(.trailing)
+                                .submitLabel(.done)
+                                .onSubmit { focus = nil }
+                                .accessibilityLabel("备注（可选）")
+                                .accessibilityIdentifier("quick-note")
+                        }
+                        if state.accounts.count > 1 || capture.account.currency != state.base {
+                            Picker("账户", selection: accountSelection(capture)) {
+                                ForEach(state.accounts, id: \.id) { Text($0.label).tag($0.id) }
+                            }
+                            .pickerStyle(.menu)
+                            .accessibilityIdentifier("quick-account")
+                        }
+                    }
+                    .tint(.secondary)
+                    Section {
+                        Button {
+                            focus = nil
+                            model.objectWillChange.send()
+                            capture.details()
+                        } label: {
+                            HStack {
+                                Text("详细记账")
+                                Spacer()
+                                Image(systemName: "chevron.forward")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    notices(state)
+                }
+                .disabled(state.saving)
+                .scrollDismissesKeyboard(.interactively)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    VStack(spacing: 8) {
+                        if !state.message.isEmpty {
+                            Text(state.message)
+                                .font(.callout.weight(.medium))
+                                .multilineTextAlignment(.center)
+                                .padding(.horizontal, 16).padding(.vertical, 10)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                        }
+                        HStack(spacing: 12) {
+                            submit(state, capture)
+                            if focus != nil {
+                                dismissKeyboard
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                }
+                .onChange(of: state.message) { message in
+                    if !message.isEmpty && coordinator.selection == 0
+                        && coordinator.paths[0].isEmpty && coordinator.sheet == nil {
+                        UIAccessibility.post(notification: .announcement, argument: message)
+                    }
+                }
+            } else {
+                ProgressView("正在打开账本")
+            }
+        }
+        .onAppear { model.resume() }
+        .onDisappear {
+            focus = nil
+            model.pause()
+        }
+    }
+
+    // Put both actions in the same inset. iOS can float the system keyboard
+    // toolbar over a second inset, overlapping the edge of the submit button.
+    @ViewBuilder
+    private var dismissKeyboard: some View {
+        let button = Button {
+            focus = nil
+        } label: {
+            Label("收起键盘", systemImage: "keyboard.chevron.compact.down")
+                .labelStyle(.iconOnly)
+                .font(.title3)
+                .frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("收起键盘")
+        .fixedSize()
+        if #available(iOS 26.0, *) {
+            button.buttonStyle(.glass).buttonBorderShape(.circle)
+        } else {
+            button.buttonStyle(.plain)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
+        }
+    }
+
+    // Decimal pads follow the regional separator. Keep the editable value as text and
+    // normalize just that separator for the shared, integer-based money parser.
+    private func amountBinding(_ capture: QuickCapture) -> Binding<String> {
+        let amount = model.binding(capture, \.amount)
+        guard let separator = locale.decimalSeparator, !separator.isEmpty, separator != "." else {
+            return amount
+        }
+        return Binding(
+            get: { amount.wrappedValue.replacingOccurrences(of: ".", with: separator) },
+            set: { amount.wrappedValue = $0.replacingOccurrences(of: separator, with: ".") })
+    }
+
+    private func amountField(_ state: AppleQuickState, _ capture: QuickCapture) -> some View {
+        let zero = state.zero.replacingOccurrences(of: ".", with: locale.decimalSeparator ?? ".")
+        return VStack(spacing: 6) {
+            Text("金额 · " + capture.account.currency)
+                .font(.subheadline).foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            TextField(zero, text: amountBinding(capture), prompt: Text(zero).foregroundColor(.secondary))
+                .keyboardType(.decimalPad)
+                .textFieldStyle(.plain)
+                .multilineTextAlignment(.center)
+                .font(.system(size: min(76, amountSize), weight: .semibold).monospacedDigit())
+                .minimumScaleFactor(0.48)
+                .lineLimit(1)
+                .focused($focus, equals: .amount)
+                .accessibilityLabel("金额，" + capture.account.currency)
+                .accessibilityIdentifier("quick-amount")
+            if !capture.error.isEmpty {
+                Text(capture.error).font(.footnote).foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { focus = .amount }
+    }
+
+    private func accountSelection(_ capture: QuickCapture) -> Binding<String> {
+        let selected = model.binding(capture, \.selectedAccount)
+        return Binding(get: { capture.account.id }, set: { selected.wrappedValue = $0 })
+    }
+
+    @ViewBuilder
+    private func submit(_ state: AppleQuickState, _ capture: QuickCapture) -> some View {
+        let button = Button {
+            focus = nil
+            capture.submit()
+        } label: {
+            Text(state.saving ? "保存中" : capture.label)
+                .font(.headline)
+                .frame(maxWidth: .infinity, minHeight: 32)
+        }
+        .disabled(!capture.ready)
+        .controlSize(.large)
+        .buttonBorderShape(.capsule)
+        .accessibilityIdentifier("quick-submit")
+        if #available(iOS 26.0, *) {
+            button.buttonStyle(.glassProminent)
+        } else {
+            button.buttonStyle(.borderedProminent)
+        }
+    }
+
+    @ViewBuilder
+    private func notices(_ state: AppleQuickState) -> some View {
+        if state.demo {
+            Section {
+                HStack {
+                    Text("示例账本").foregroundStyle(.orange)
+                    Spacer()
+                    Button("退出体验") {
+                        focus = nil
+                        coordinator.client.exitExample()
+                    }
+                }
+            }
+        } else if state.reconnect {
+            Section {
+                Button("恢复旧版 Notion 配置") {
+                    focus = nil
+                    coordinator.open(route: "connect/legacy", title: "旧库检查", modal: true)
+                }
+            }
+        } else if state.legacyCount > 0 {
+            Section {
+                Button("旧账待核对 · \(state.legacyCount) 笔") {
+                    focus = nil
+                    coordinator.open(route: "legacyReview", title: "旧账核对", modal: true)
+                }
+            }
+        }
+        if state.due > 0 {
+            Section {
+                Button("核对到账 · \(state.due) 笔") {
+                    focus = nil
+                    coordinator.open(route: "plans", title: "计划", modal: false)
+                }
+            }
+        }
+    }
+}
+
 struct NavigationTab: View {
     @ObservedObject var coordinator: Coordinator
     let index: Int
     let route: String
     let name: String
-    @Environment(\.colorScheme) var scheme
+    private var background: SwiftUI.Color { Color(uiColor: .systemGroupedBackground) }
 
-    private var background: SwiftUI.Color {
-        scheme == .dark
-            ? SwiftUI.Color(red: 12 / 255, green: 13 / 255, blue: 16 / 255)
-            : SwiftUI.Color(red: 243 / 255, green: 244 / 255, blue: 248 / 255)
+    @ViewBuilder private var rootScreen: some View {
+        if route == "quick" {
+            QuickForm(coordinator: coordinator, model: coordinator.quickModel)
+        } else {
+            // Lists extend underneath the system tab bar and provide their own scroll clearance.
+            LedgerScreen(client: coordinator.client, route: route)
+                .ignoresSafeArea(.container, edges: .bottom)
+                .toolbarBackground(.hidden, for: .navigationBar)
+        }
     }
 
     var body: some View {
         NavigationStack(path: $coordinator.paths[index]) {
-            LedgerScreen(client: coordinator.client, route: route)
-                // The fast entry button sits just above the native tab bar. Scrolling lists
-                // extend beneath it so the system material responds to the moving content.
-                .ignoresSafeArea(.container, edges: route == "quick" ? [] : .bottom)
-                .ignoresSafeArea(.keyboard, edges: route == "quick" ? .bottom : [])
+            rootScreen
                 .background(background.ignoresSafeArea())
-                .toolbarBackground(.hidden, for: .navigationBar)
                 .navigationTitle(name)
                 .navigationBarTitleDisplayMode(.large)
                 .toolbar {
                     if index == 0 {
-                        ToolbarItem(placement: .navigationBarLeading) {
+                        ToolbarItemGroup(placement: .navigationBarTrailing) {
                             Button {
                                 coordinator.open(route: "accounts", title: "账户", modal: false)
                             } label: {
                                 Label("账户", systemImage: "wallet.bifold")
                             }
                             .accessibilityIdentifier("open-accounts")
-                        }
-                        ToolbarItem(placement: .navigationBarTrailing) {
                             Button {
                                 coordinator.open(route: "plans", title: "计划", modal: false)
                             } label: {
@@ -324,7 +602,7 @@ struct NotionAccountingApp: App {
                 LedgerScreen(client: coordinator.client, route: item.route)
                     .ignoresSafeArea(.keyboard)
                     .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
+                    .presentationDragIndicator(.hidden)
                     .preferredColorScheme(coordinator.appearance)
             }
             .fileExporter(

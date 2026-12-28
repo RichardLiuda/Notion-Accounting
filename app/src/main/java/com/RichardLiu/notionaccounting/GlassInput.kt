@@ -2,8 +2,10 @@ package com.RichardLiu.notionaccounting
 
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
+import android.util.TypedValue
 import android.view.*
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -29,6 +31,7 @@ internal class GlassInput(private val root: FrameLayout, private val bridge: Gla
         end(false)
         val type = row[7].split(',')
         val secure = "secure" in type
+        val amount = "amount" in type
         val input =
             object : EditText(root.context) {
                 override fun onKeyPreIme(code: Int, event: KeyEvent): Boolean {
@@ -49,7 +52,12 @@ internal class GlassInput(private val root: FrameLayout, private val bridge: Gla
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             isSingleLine = true
             background = null
-            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            gravity =
+                when {
+                    amount -> Gravity.CENTER
+                    "trailing" in type -> Gravity.CENTER_VERTICAL or Gravity.END
+                    else -> Gravity.CENTER_VERTICAL or Gravity.START
+                }
             includeFontPadding = false
             setPadding(0, 0, 0, 0)
             setTextColor(if (dark) Color.rgb(247, 247, 255) else Color.rgb(18, 19, 29))
@@ -70,6 +78,25 @@ internal class GlassInput(private val root: FrameLayout, private val bridge: Gla
                         InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                     else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                 }
+            if (amount) {
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                val density = resources.displayMetrics.density
+                val scale = resources.configuration.fontScale
+                val normal = minOf(46f * scale, 56f) * density
+                fun fit() {
+                    val available = width.takeIf { it > 0 } ?: initial.width()
+                    val measured = paint.measureText(text.toString())
+                    val size =
+                        if (measured > 0) textSize * (available - 4 * density) / measured
+                        else normal
+                    val points = size.coerceIn(16f * density, normal)
+                    if (kotlin.math.abs(points - textSize) > .25f)
+                        setTextSize(TypedValue.COMPLEX_UNIT_PX, points)
+                }
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, normal)
+                doAfterTextChanged { fit() }
+                addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fit() }
+            }
             if (secure) transformationMethod = PasswordTransformationMethod.getInstance()
             imeOptions =
                 EditorInfo.IME_ACTION_DONE or

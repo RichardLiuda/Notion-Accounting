@@ -178,6 +178,25 @@ class ReplacementTest {
     }
 
     @Test
+    fun buildOnlyLegacyConnectionDoesNotCreateOrOverwriteSavedSettings() = exercise { host, s, _ ->
+        // A v1 installation that only used build constants has no persisted preference values.
+        val form = LegacyAccess(s)
+        assertFalse(s.previousNotion.found)
+        assertTrue(form.status.all { it.second == "未找到" })
+        assertTrue(form.setupHint.contains("编译"))
+        assertTrue(form.token.isEmpty() && form.link.isEmpty())
+        form.link = "draft-dashboard"
+        form.token = "not-a-valid-token"
+        form.reset()
+        assertTrue(host.credentials.isEmpty())
+        assertFalse(host.oldKeyRemoved)
+        assertNull(s.store.option("legacy"))
+        assertNull(s.legacyLink)
+        assertTrue(LegacyAccess(s).run { token.isEmpty() && link.isEmpty() })
+        assertTrue(s.current.entries.isEmpty())
+    }
+
+    @Test
     fun partialPreferencesAreDetectedIndependentlyAndEditingIsReadOnly() {
         exercise({
             database = "  fixture-source "

@@ -22,10 +22,8 @@ fun SettingsPage() {
                         s.demoMode(false)
                     }
                 }
-                Gap()
-            }
-            Panel {
-                if (!s.demo) {
+            } else {
+                Panel {
                     Line(
                         "Notion 同步",
                         when {
@@ -38,8 +36,10 @@ fun SettingsPage() {
                     ) {
                         s.host.open("sync", "Notion 同步", false)
                     }
-                    Rule(58)
                 }
+            }
+            Gap(24)
+            Panel {
                 Line(
                     "账户",
                     "${b.activeAccounts.size} 个",
@@ -65,28 +65,28 @@ fun SettingsPage() {
                     s.host.open("deleted", "最近删除", false)
                 }
             }
-            Gap(18)
+            Gap(24)
             Panel {
                 Picker("外观", s.appearance.name, Appearance.entries.map { it.name to it.label }) {
                     s.chooseTheme(Appearance.valueOf(it))
                 }
                 Rule()
-                SwitchLine("隐藏金额", s.mask, "浏览时隐藏金额，编辑时仍显示") { s.toggleMask() }
+                SwitchLine("隐藏金额", s.mask, "编辑时仍显示金额") { s.toggleMask() }
                 if (!s.demo) {
                     Rule()
-                    SwitchLine("到期提醒", s.reminders, "使用系统通知，不显示金额") { s.setAlerts(it) }
+                    SwitchLine("到期提醒", s.reminders, "通知中不显示金额") { s.setAlerts(it) }
                 }
             }
             if (!s.demo) {
                 Section("本地备份")
                 Panel {
-                    Line("导出账本", detail = "明文 JSON，含账目和计划，请妥善保存", icon = Symbol.Folder) {
+                    Line("导出账本", "JSON", icon = Symbol.Folder) {
                         s.exportBackup()
                     }
                     Rule(58)
                     Line(
                         "从文件恢复",
-                        detail = "先预览账本与笔数",
+                        detail = "替换前可预览账本和笔数",
                         icon = Symbol.Return,
                         accent = palette.green,
                     ) {
@@ -97,7 +97,7 @@ fun SettingsPage() {
                         Line("上次替换前的账本", icon = Symbol.Clock) { s.previous() }
                     }
                 }
-                Hint("导出文件含个人账目，未加密，不包含连接令牌。请保存到可信位置。")
+                Hint("备份包含账目和计划，不含连接令牌。文件未加密，请妥善保管。")
                 Gap(6)
                 Panel {
                     Line(
@@ -217,13 +217,13 @@ fun BookSheet() {
 @Composable
 fun CategorySheet() {
     val s = app
-    var index by remember { mutableIntStateOf(0) }
+    var index by remember { mutableIntStateOf(1) }
     var text by remember { mutableStateOf("") }
     val settings = s.current.settings
-    val tags = if (index == 1) settings.incomeTags else settings.expenseTags
+    val tags = if (index == 0) settings.incomeTags else settings.expenseTags
     fun save(values: List<String>) {
         val next =
-            if (index == 1) settings.copy(incomeTags = values)
+            if (index == 0) settings.copy(incomeTags = values)
             else settings.copy(expenseTags = values)
         s.save(close = false, after = { text = "" }) {
             require(it.settings == settings) { "分类已有变化" }
@@ -231,7 +231,7 @@ fun CategorySheet() {
         }
     }
     Editor("收支分类") {
-        Segment(listOf("支出", "收入"), index) { index = it }
+        Segment(listOf("收入", "支出"), index) { index = it }
         Gap()
         Panel {
             Row(

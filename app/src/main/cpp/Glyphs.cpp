@@ -189,6 +189,14 @@ std::shared_ptr<ipr::LayerContent> Glyphs::tab(int index, const std::string &tit
                                 41. - layout->size().height / 2.};
         if (auto image = layout->image({94, 54}, density, offset))
             image->source()->rasterize(w, h, {w, h}, pixels->bytes);
+        // Android high-contrast text may paint a fully opaque black outline
+        // around the white glyph. UiUi tints alpha templates, so retain only
+        // the premultiplied white ink. Otherwise adjacent strokes fuse solid.
+        for (size_t offset = 0; offset + 3 < pixels->bytes.size(); offset += 4) {
+            auto pixel = pixels->bytes.data() + offset;
+            const auto ink = std::min(pixel[0], pixel[3]);
+            std::fill_n(pixel, 4, ink);
+        }
     }
     Pen pen(*pixels, density, 35 * density, 7 * density, bold ? 2.6 : 2.1);
     if (index == 0)
@@ -210,33 +218,6 @@ std::shared_ptr<ipr::LayerContent> Glyphs::tab(int index, const std::string &tit
         pen.disc(12, 12, bold ? 3.25 : 3.8, true);
     }
     return std::make_shared<ipr::ImageContent>(pixels);
-}
-
-ImagePtr Glyphs::background(bool dark) {
-    const std::string key = dark ? "dark" : "light";
-    if (auto it = cache_.find(key); it != cache_.end())
-        return it->second;
-    // A restrained wash of the original lavender background. It sits under
-    // the scroll layer and is sampled by the glass, including at rest.
-    constexpr int w = 96, h = 168;
-    auto pixels = std::make_shared<Pixels>(w, h);
-    for (int row = 0; row < h; ++row) {
-        for (int col = 0; col < w; ++col) {
-            const double x = col / double(w), y = row / double(h);
-            auto glow = [&](double cx, double cy, double r) {
-                return std::exp(-((x - cx) * (x - cx) + (y - cy) * (y - cy)) / (r * r));
-            };
-            const double cool = glow(.04, .25, .38) + glow(.92, 1.06, .42);
-            const double warm = glow(1.06, .13, .4) + glow(-.13, 1.02, .35);
-            auto *pixel = pixels->bytes.data() + (row * w + col) * 4;
-            const auto put = [&](int i, double value) { pixel[i] = uint8_t(std::clamp(value, 0., 255.)); };
-            put(0, dark ? 21 + 36 * cool + 21 * warm : 252 + 3 * cool + 3 * warm);
-            put(1, dark ? 14 + 21 * cool + 8 * warm : 247 - 14 * cool - 21 * warm);
-            put(2, dark ? 13 + 11 * cool + 22 * warm : 248 - 29 * cool + 3 * warm);
-            pixel[3] = 255;
-        }
-    }
-    return cache_[key] = uiui::Image::fromSource(pixels);
 }
 
 } // namespace ledger

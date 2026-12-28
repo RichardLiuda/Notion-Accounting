@@ -82,8 +82,8 @@ fun StatisticsPage() {
             Section("收支概览", "全部明细") { s.host.open("reportList/all", "期间明细", false) }
             Panel {
                 Column(Modifier.fillMaxWidth().padding(15.dp)) {
-                    Segment(listOf("支出", "收入"), if (s.incomeChart) 1 else 0) {
-                        s.incomeChart = it == 1
+                    Segment(listOf("收入", "支出"), if (s.incomeChart) 0 else 1) {
+                        s.incomeChart = it == 0
                     }
                     Gap(16)
                     if (stats.isEmpty()) {

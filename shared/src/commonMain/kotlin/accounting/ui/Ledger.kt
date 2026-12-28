@@ -48,7 +48,7 @@ fun WindowHeader(
 }
 
 @Composable
-private fun EntryLine(e: Entry, last: Boolean, book: Book) {
+private fun EntryLine(e: Entry, book: Book) {
     val session = app
     val a = book.account(e.account)
     val target = e.destination?.let { book.account(it) }
@@ -103,51 +103,48 @@ private fun EntryLine(e: Entry, last: Boolean, book: Book) {
                 subtext,
             )
             .joinToString("，")
-    Column(Modifier.fillMaxWidth().background(palette.paper)) {
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable(role = Role.Button) { session.host.open("entry/${e.id}", "流水详情", false) }
-                .semantics(mergeDescendants = true) { contentDescription = read }
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Badge(
-                if (e.direction == Direction.REFUND) Symbol.Return else categorySymbol(e.category),
-                color,
-                42,
-            )
-            Space(12)
-            Column(Modifier.weight(1f)) {
-                Label(title, 17, weight = semi, lines = if (big) 3 else 1)
-                Gap(4)
-                Label(desc, 13, palette.secondary, lines = if (big) 3 else 1)
-                if (big) {
-                    Gap(6)
-                    Figure("$price ${a.currency}", 18, amountColor)
-                    if (target != null || status.isNotEmpty()) Label(subtext, 13, palette.secondary)
-                }
-            }
-            if (!big) {
-                Space(10)
-                Column(horizontalAlignment = Alignment.End) {
-                    Label(
-                        if (session.mask) "••••••" else price,
-                        18,
-                        amountColor,
-                        semi,
-                        numeric = true,
-                    )
-                    Gap(4)
-                    Label(
-                        subtext,
-                        13,
-                        if (status.isNotEmpty()) palette.orange else palette.secondary,
-                        lines = 2,
-                    )
-                }
+    Row(
+        Modifier.fillMaxWidth()
+            .clickable(role = Role.Button) { session.host.open("entry/${e.id}", "流水详情", false) }
+            .semantics(mergeDescendants = true) { contentDescription = read }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Badge(
+            if (e.direction == Direction.REFUND) Symbol.Return else categorySymbol(e.category),
+            color,
+            42,
+        )
+        Space(12)
+        Column(Modifier.weight(1f)) {
+            Label(title, 17, weight = semi, lines = if (big) 3 else 1)
+            Gap(4)
+            Label(desc, 13, palette.secondary, lines = if (big) 3 else 1)
+            if (big) {
+                Gap(6)
+                Figure("$price ${a.currency}", 18, amountColor)
+                if (target != null || status.isNotEmpty()) Label(subtext, 13, palette.secondary)
             }
         }
-        if (!last) Rule(70)
+        if (!big) {
+            Space(10)
+            Column(horizontalAlignment = Alignment.End) {
+                Label(
+                    if (session.mask) "••••••" else price,
+                    18,
+                    amountColor,
+                    semi,
+                    numeric = true,
+                )
+                Gap(4)
+                Label(
+                    subtext,
+                    13,
+                    if (status.isNotEmpty()) palette.orange else palette.secondary,
+                    lines = 2,
+                )
+            }
+        }
     }
 }
 
@@ -164,10 +161,10 @@ fun LazyListScope.transactions(rows: List<Entry>, session: LedgerSession, book: 
                     }
                 Row(
                     Modifier.fillMaxWidth()
-                        .padding(start = 4.dp, end = 4.dp, top = 19.dp, bottom = 10.dp),
+                        .padding(start = 12.dp, end = 12.dp, top = 21.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Label(name, 18, weight = bold)
+                    Label(name, 17, weight = semi)
                     Space(8)
                     Label(
                         (if (session.day.year != date.year) "${date.year}年" else "") +
@@ -179,12 +176,8 @@ fun LazyListScope.transactions(rows: List<Entry>, session: LedgerSession, book: 
                     if (!largeText) Label("${group.size} 笔", 14, palette.secondary)
                 }
             }
-            itemsIndexed(group, key = { _, entry -> "row-${entry.id}" }) { index, e ->
-                val top = if (index == 0) 20.dp else 0.dp
-                val bottom = if (index == group.lastIndex) 20.dp else 0.dp
-                Box(Modifier.clip(RoundedCornerShape(top, top, bottom, bottom))) {
-                    EntryLine(e, index == group.lastIndex, book)
-                }
+            groupedRows(group, key = { "row-${it.id}" }, indent = 70) { entry ->
+                EntryLine(entry, book)
             }
         }
 }

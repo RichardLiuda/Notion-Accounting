@@ -1,5 +1,8 @@
 package com.RichardLiu.notionaccounting
 
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -40,7 +43,7 @@ class WindowFlowTest {
         if (root == null || root.packageName?.toString() != target) return null
         val matches =
             root.text?.toString()?.substringBefore("，") == label ||
-                root.contentDescription?.toString() == label
+                root.contentDescription?.toString()?.substringBefore("，") == label
         if (matches && root.isVisibleToUser && (!enabled || root.isEnabled)) return root
         for (i in 0 until root.childCount) find(root.getChild(i), label, enabled)?.let {
             return it
@@ -119,13 +122,65 @@ class WindowFlowTest {
     }
 
     @Test
+    fun recoveryShowsStatusBeforeRequestingInput() {
+        val launch =
+            Intent(runner.targetContext, WindowTestActivity::class.java)
+                .putExtra("test-legacy", true)
+        ActivityScenario.launch<WindowTestActivity>(launch).use { scenario ->
+            await("恢复旧版 Notion 配置")
+            scenario.onActivity {
+                val saved = it.model.session.previousNotion
+                assertTrue(saved.hasDatabase)
+                assertFalse(saved.hasToken || saved.week || saved.month)
+            }
+            tap("恢复旧版 Notion 配置")
+            await("旧库检查")
+            // Include the end of the sheet animation and the window's first IME insets pass.
+            SystemClock.sleep(1100)
+            await("本机旧版配置")
+            for (status in listOf("连接令牌", "交易库", "周度总结", "月度总结")) await(status)
+            val focused = automation.rootInActiveWindow.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            assertFalse("Opening recovery should not begin editing", focused?.isEditable == true)
+        }
+    }
+
+    @Test
     fun nativeTapImeSaveAndTabs() {
         ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
             await("记一笔支出")
             var native = false
-            scenario.onActivity { native = it.window.decorView.nativeSurface() }
+            scenario.onActivity {
+                native = it.window.decorView.nativeSurface()
+                assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, it.requestedOrientation)
+                assertEquals(
+                    Configuration.ORIENTATION_PORTRAIT,
+                    it.resources.configuration.orientation,
+                )
+            }
             val requireNative = InstrumentationRegistry.getArguments().getString("requireUiUi")
             if (requireNative != null) assertEquals(requireNative.toBoolean(), native)
+            if (native) {
+                val source = await("分类", true)
+                tap("分类")
+                val choice = await("交通", true)
+                assertTrue(
+                    "Short choices should use an anchored menu",
+                    choice.width() < source.width(),
+                )
+                noCaptureError()
+                tap("交通")
+                await("分类", true)
+                scenario.onActivity { assertEquals("交通", it.model.session.quick.category) }
+                tap("收入")
+                await("记一笔收入")
+                tap("分类")
+                await("工资", true)
+                runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                await("支出", true)
+                tap("支出")
+                await("记一笔支出")
+                scenario.onActivity { assertEquals("交通", it.model.session.quick.category) }
+            }
             tap("金额")
             waitFor("system input focus") {
                 var editing = false

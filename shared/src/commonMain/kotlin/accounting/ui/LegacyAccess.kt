@@ -79,6 +79,14 @@ class LegacyAccess(private val session: LedgerSession) {
             "月度总结" to state(previous.month),
         )
 
+    val setupHint: String
+        get() =
+            when {
+                previous.hasToken -> "已填入本机可用配置。确认接入后才会加密保存，周、月总结无需填写。"
+                previous.found -> "请在 Notion 开发者门户查看原内部连接令牌，仅在本机填写。周、月总结无需填写。"
+                else -> "若 1.0 在编译时写入了连接，更新后可能读不到旧安装包里的配置。请保留本机数据，在下方填写原内部连接令牌，再查找已授权的明细库。"
+            }
+
     private var secret by
         mutableStateOf(
             if (session.demo) ""

@@ -5,6 +5,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.*
 import androidx.compose.foundation.text.*
 import androidx.compose.material3.AlertDialog
@@ -84,11 +85,19 @@ fun Editor(
     }
     Column(Modifier.fillMaxSize().background(palette.canvas).imePadding()) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.weight(1f)) {
-                TextAction(if (commit != null) "取消" else "关闭", onTap = ::close)
+                Round(
+                    Symbol.Close,
+                    if (commit != null) "取消" else "关闭",
+                    palette.text,
+                    palette.paper,
+                    diameter = 44,
+                    enabled = !session.saving,
+                    onTap = ::close,
+                )
             }
             Label(
                 title,
@@ -98,17 +107,33 @@ fun Editor(
                 modifier = Modifier.weight(1.7f).semantics { heading() },
             )
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                if (commit != null)
-                    TextAction(
-                        if (session.saving) "保存中" else action,
-                        enabled = enabled && !session.saving,
-                    ) {
+                if (commit != null) {
+                    val active = enabled && !session.saving
+                    val submit: () -> Unit = {
                         try {
                             commit()
                         } catch (e: IllegalArgumentException) {
                             session.notifyUser(e.message ?: "请检查填写内容")
                         }
                     }
+                    if (action == "保存" || action == "确认" || action == "完成") {
+                        Round(
+                            Symbol.Check,
+                            if (session.saving) "保存中" else action,
+                            if (active) white else palette.secondary,
+                            if (active) actionBlue else palette.inset,
+                            diameter = 44,
+                            enabled = active,
+                            onTap = submit,
+                        )
+                    } else {
+                        TextAction(
+                            if (session.saving) "保存中" else action,
+                            enabled = active,
+                            onTap = submit,
+                        )
+                    }
+                }
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
@@ -116,8 +141,8 @@ fun Editor(
                 Modifier.widthIn(max = 680.dp)
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 6.dp, bottom = 42.dp),
+                    .padding(horizontal = pageInset)
+                    .padding(top = 10.dp, bottom = 42.dp),
                 content = body,
             )
         }
@@ -170,9 +195,10 @@ fun Field(
     label: String = hint,
     align: TextAlign = TextAlign.Start,
     limit: Int = 800,
+    focusRequester: FocusRequester? = null,
     changed: (String) -> Unit,
 ) {
-    val requester = remember { FocusRequester() }
+    val requester = focusRequester ?: remember { FocusRequester() }
     val number =
         if (decimal) KeyboardType.Decimal
         else if (secure) KeyboardType.Password else KeyboardType.Text
@@ -208,13 +234,17 @@ fun Field(
             Box(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 contentAlignment =
-                    if (align == TextAlign.End) Alignment.CenterEnd else Alignment.CenterStart,
+                    when (align) {
+                        TextAlign.End -> Alignment.CenterEnd
+                        TextAlign.Center -> Alignment.Center
+                        else -> Alignment.CenterStart
+                    },
             ) {
                 if (value.isEmpty())
                     Label(
                         hint,
                         size,
-                        palette.secondary.copy(.7f),
+                        if (size > 23) palette.secondary else palette.secondary.copy(.78f),
                         if (size > 23) semi else regular,
                         align = align,
                     )
@@ -253,10 +283,10 @@ fun Input(
         }
     } else
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Label(title, 16, weight = medium)
+            Label(title, 17)
             Space(12)
             Field(
                 value,
@@ -287,7 +317,7 @@ fun AmountInput(
             Space(16)
             Field(
                 f[key],
-                if (Money.digits(code) == 0) "0" else "0." + "0".repeat(Money.digits(code)),
+                Money.text(0L, code),
                 Modifier.weight(1f),
                 decimal = true,
                 focus = auto,
@@ -355,7 +385,7 @@ fun Picker(
     val keyboard = LocalFocusManager.current
     val current =
         options.firstOrNull { it.first == value }?.second ?: optional ?: value.ifBlank { "请选择" }
-    Line(title, current, valueColor = palette.blue) {
+    Line(title, current, expanded = open) {
         keyboard.clearFocus()
         open = !open
         query = ""
@@ -378,12 +408,11 @@ fun Picker(
                         Modifier.fillMaxWidth()
                             .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable(role = Role.RadioButton) {
+                            .selectable(value == id, role = Role.RadioButton) {
                                 keyboard.clearFocus()
                                 onPick(id)
                                 open = false
                             }
-                            .semantics { selected = value == id }
                             .padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {

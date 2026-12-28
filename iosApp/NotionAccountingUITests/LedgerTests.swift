@@ -56,9 +56,15 @@ final class LedgerTests: XCTestCase {
     }
 
     func testIncomePersistsAndCancelIsSafe() throws {
+        let control = app.segmentedControls.firstMatch
+        XCTAssertTrue(control.waitForExistence(timeout: 5))
+        XCTAssertTrue(control.buttons["支出"].isSelected)
+        XCTAssertLessThan(control.buttons["收入"].frame.midX, control.buttons["支出"].frame.midX)
+        XCTAssertFalse(app.buttons["quick-submit"].isEnabled)
         capture("添加交易首页")
-        tap("收入")
+        control.buttons["收入"].tap()
         expect("记一笔收入")
+        XCTAssertTrue(control.buttons["收入"].isSelected)
         type("金额", "4321.09")
         capture("切换到收入后输入")
         tap("记一笔收入")
@@ -84,7 +90,10 @@ final class LedgerTests: XCTestCase {
     }
 
     private func type(_ label: String, _ value: String, file: StaticString = #filePath, line: UInt = #line) {
-        let field = app.textViews.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+        let native = app.textFields[label == "金额" ? "quick-amount" : "quick-note"]
+        let field = (label == "金额" || label == "备注") && native.exists
+            ? native
+            : app.textViews.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 8), "找不到输入框 " + label, file: file, line: line)
         field.tap()
         field.typeText(value)
@@ -92,6 +101,34 @@ final class LedgerTests: XCTestCase {
 
     private func expect(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(item(label).waitForExistence(timeout: 9), "找不到 " + label, file: file, line: line)
+    }
+
+    func testPortraitAndDraftAcrossTabs() {
+        let device = XCUIDevice.shared
+        defer { device.orientation = .portrait }
+        let direction = app.segmentedControls.firstMatch
+        direction.buttons["收入"].tap()
+        expect("记一笔收入")
+        type("金额", "88.40")
+        let dismiss = app.buttons["收起键盘"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
+        let save = app.buttons["quick-submit"]
+        XCTAssertFalse(dismiss.frame.intersects(save.frame))
+        XCTAssertTrue(save.isHittable && dismiss.isHittable)
+        tap("收起键盘")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(app.navigationBars["添加交易"].waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(app.frame.height, app.frame.width)
+        capture("设备转向后仍为竖屏")
+        device.orientation = .portrait
+        tab("统计")
+        XCTAssertTrue(app.navigationBars["统计"].waitForExistence(timeout: 8))
+        tab("添加")
+        expect("记一笔收入")
+        XCTAssertTrue(direction.buttons["收入"].isSelected)
+        XCTAssertEqual(app.textFields["quick-amount"].value as? String, "88.40")
+        XCTAssertTrue(app.buttons["quick-submit"].isEnabled)
     }
 
     func testSalaryAndCurrencyTransfer() {

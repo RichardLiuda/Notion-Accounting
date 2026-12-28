@@ -32,7 +32,7 @@ fun AccountsPage() {
             if (missing > 0) Hint("$missing 个外币账户尚无报价，暂未计入估值。", palette.orange)
             Section("我的账户", "添加账户") { s.host.open("newAccount", "添加账户", true) }
         }
-        items(b.accounts, key = { it.id }) { a ->
+        groupedRows(b.accounts, key = { it.id }) { a ->
             val amount = balances.getValue(a.id)
             val quote = b.quote(a.currency, s.day)
             val estimate = Money.convert(amount, a.currency, base, quote?.rate)
@@ -42,22 +42,19 @@ fun AccountsPage() {
                     estimate == null -> "待折算"
                     else -> "≈ ${estimate.visible(s,base)} · ${quote?.date?.chineseDay()}"
                 }
-            Panel {
-                Line(
-                    a.name + if (a.hidden) "（已停用）" else "",
-                    amount.visible(s, a.currency),
-                    detail,
-                    if (a.name == "现金") Symbol.Wallet else Symbol.Card,
-                    if (a.currency == base) palette.blue else palette.violet,
-                    valueColor = palette.text,
-                ) {
-                    s.host.open("pocket/${a.id}", "账户详情", false)
-                }
+            Line(
+                a.name + if (a.hidden) "（已停用）" else "",
+                amount.visible(s, a.currency),
+                detail,
+                if (a.name == "现金") Symbol.Wallet else Symbol.Card,
+                if (a.currency == base) palette.blue else palette.violet,
+                valueColor = palette.text,
+            ) {
+                s.host.open("pocket/${a.id}", "账户详情", false)
             }
-            Gap(9)
         }
         item {
-            Gap(4)
+            Gap(24)
             Panel {
                 Line(
                     "汇率",
@@ -218,17 +215,14 @@ fun RatesPage() {
             Section("历史报价")
             if (b.quotes.isEmpty()) Empty(Symbol.Swap, "暂无汇率", "添加外币账户后，可手动录入或下载参考价。")
         }
-        items(b.quotes, key = { it.id }) { rate ->
-            Panel {
-                Line(
-                    "1 ${rate.currency}",
-                    Money.quote(rate.quote.rate) + " $base",
-                    "${rate.quote.date} · ${rate.quote.source}",
-                ) {
-                    s.host.open("rate/${rate.id}", "编辑报价", true)
-                }
+        groupedRows(b.quotes, key = { it.id }, indent = 16) { rate ->
+            Line(
+                "1 ${rate.currency}",
+                Money.quote(rate.quote.rate) + " $base",
+                "${rate.quote.date} · ${rate.quote.source}",
+            ) {
+                s.host.open("rate/${rate.id}", "编辑报价", true)
             }
-            Gap(8)
         }
     }
 }

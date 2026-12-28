@@ -7,7 +7,11 @@
 #include "UiUi/Controllers/Transition/TransitionContext.h"
 #include "UiUi/Controllers/Transition/TransitionCoordinator.h"
 #include "UiUi/Testing/TouchDigitizer.h"
+#include "UiUi/Interactions/FlexInteraction/FlexInteraction.h"
+#include "UiUi/Controllers/Presentation/SheetPresentationController.h"
 #include "UiUi/Views/Button/Button.h"
+#include "UiUi/Views/LiquidLens/LiquidLensView.h"
+#include "UiUi/Views/SegmentedControl/SegmentedControl.h"
 #include "UiUi/Views/VisualEffectView/VisualEffectView.h"
 #include <algorithm>
 #include <iostream>
@@ -162,22 +166,28 @@ Page quick() {
             {{"top", "wallet", "账户与转账", "", "", "Wallet", "", "tap"},
              {"top", "detail", "详细记账", "", "", "Note", "", "tap"},
              {"direction", "direction", "", "1", "", "", "", "tap", "", {"收入", "支出"}},
-             {"input", "amount", "金额", "", "金额", "", "", "tap,decimal"},
-             {"category", "category", "分类", "吃饭", "", "Bars", "", "tap"},
-             {"input", "note", "备注（可选）", "", "备注（可选）", "", "", "tap,note"},
+             {"input", "amount", "金额", "", "CNY", "", "", "tap,decimal,amount", "", {"0.00"}},
+             {"category", "category", "分类", "吃饭", "", "Bars", "", "tap", "form"},
+             {"input", "note", "备注（可选）", "", "可选", "", "", "tap,note,trailing", "form"},
              {"sticky", "save", "记一笔支出", "", "", "", "red", "tap"}}};
 }
 
 void quickCapture(Scene &s) {
     auto page = quick();
     s.show(page);
-    require(visibleGlass(s.window) >= 5, "the quick action and fields require resting glass");
+    const auto controls = visibleGlass(s.window);
+    require(controls > 0, "floating controls must retain glass");
+    auto extra = page;
+    extra.rows.push_back({"line", "review", "旧账待核对", "2 笔", "", "Folder", "orange", "tap"});
+    s.show(extra);
+    require(visibleGlass(s.window) == controls, "a content row should never add a glass backdrop");
+    s.show(page);
     auto title = s.node("page").bounds;
     auto amount = s.node("amount").bounds;
     auto save = s.node("save").bounds;
     auto tab = s.node("tab", "0").bounds;
     require(title.origin.y >= 22 && title.origin.y < 90, "title should sit inside safe area");
-    require(amount.origin.y > 190 && amount.origin.y < 310 && amount.size.height >= 44,
+    require(amount.origin.y > 115 && amount.origin.y < 218 && amount.size.height >= 44,
             "amount field displaced");
     require(save.origin.y + save.size.height < tab.origin.y && tab.origin.y + tab.size.height <= 877,
             "commit and tab hit zones intersect or cover navigation buttons");
@@ -185,9 +195,50 @@ void quickCapture(Scene &s) {
     s.checkButtonIcon("detail");
     s.tap("wallet");
     s.tap("detail");
+    const auto left = s.node("direction", "0").bounds;
+    const auto right = s.node("direction", "1").bounds;
+    const ipr::Point start{right.origin.x + right.size.width / 2, right.origin.y + right.size.height / 2};
+    const ipr::Point end{left.origin.x + left.size.width / 2, start.y};
+    auto touch = s.window->hitTest(start);
+    while (touch && !std::dynamic_pointer_cast<SegmentedControl>(touch))
+        touch = touch->superview();
+    auto picker = std::dynamic_pointer_cast<SegmentedControl>(touch);
+    require(picker && picker->selectedSegmentIndex() == 1, "expense should own the resting lens");
+    auto lens = picker->liquidLensView();
+    s.events.clear();
+    s.sample(PointerPhase::Began, start);
+    s.advance(10);
+    require(lens && lens->liftProgress() > 0, "touch did not lift the selected lens");
+    const double restX = lens->projectedLensRect().origin.x;
+    s.sample(PointerPhase::Moved, {(start.x + end.x) / 2, start.y});
+    s.advance(5);
+    require(lens->projectedLensRect().origin.x < restX && s.events.empty(), "drag must preview only");
+    s.sample(PointerPhase::Moved, end);
+    s.sample(PointerPhase::Cancelled, end);
+    s.advance(90);
+    require(s.events.empty() && picker->selectedSegmentIndex() == 1 && lens->liftProgress() < .01,
+            "cancelled drag changed the ledger or left a floating lens");
     s.tap("direction", "0", true);
     s.tap("direction", "0");
+    // The next tap can start before the render thread has received Kotlin's
+    // new default category. Rebinding its text must preserve the armed row.
+    const auto category = s.node("category").bounds;
+    const ipr::Point contact{category.origin.x + 120, category.origin.y + 25};
+    s.events.clear();
+    s.sample(PointerPhase::Began, contact);
+    page.rows[2].value = "0";
+    page.rows[4].value = "工资";
+    s.ledger.update(page);
+    s.advance(4);
+    s.sample(PointerPhase::Ended, contact);
+    require(s.events.size() == 1 && s.events.front().key == "category",
+            "changing the default category during a tap lost its release");
+    s.advance(96);
+    require(picker->window() == s.window && picker->selectedSegmentIndex() == 0,
+            "the model echo must preserve the control and lens");
     s.tap("direction", "1");
+    page.rows[2].value = "1";
+    s.show(page);
     s.tap("amount");
     s.tap("note");
     s.tap("category");
@@ -200,6 +251,93 @@ void quickCapture(Scene &s) {
     s.advance();
     require(s.events.empty(), "disabled commit emitted an action");
     s.tap("tab", "1");
+}
+
+void actionMotion(Scene &s) {
+    auto page = quick();
+    s.show(page);
+    const auto area = s.node("save").bounds;
+    const auto contact = ipr::Point{area.origin.x + area.size.width * .32, area.origin.y + 24};
+    const auto buttonFlex = [&]() -> std::shared_ptr<FlexInteraction> {
+        auto view = s.window->hitTest(contact);
+        while (view) {
+            for (const auto &item : view->interactions())
+                if (auto flex = std::dynamic_pointer_cast<FlexInteraction>(item))
+                    return flex;
+            view = view->superview();
+        }
+        return {};
+    };
+    auto flex = buttonFlex();
+    require(flex != nullptr, "floating action has no UiUi contact effect");
+    s.events.clear();
+    s.sample(PointerPhase::Began, contact);
+    s.advance(9);
+    require(flex->isActive() && flex->currentUpdate().scale.x > 1.01, "action did not visibly lift");
+    s.sample(PointerPhase::Moved, {contact.x + 40, contact.y - 1});
+    s.advance(7);
+    require(std::abs(flex->currentUpdate().translation.x) > .5, "action did not follow contact");
+    s.sample(PointerPhase::Cancelled, contact);
+    s.advance(96);
+    require(s.events.empty() && !flex->isActive() && std::abs(flex->currentUpdate().scale.x - 1) < .01,
+            "cancelled action did not settle without committing");
+    page.reduceMotion = true;
+    s.show(page);
+    require(!buttonFlex(), "reduced motion should disable action warping");
+    s.tap("save");
+    page.highContrast = true;
+    s.show(page);
+    require(!buttonFlex(), "opaque high contrast button must remain stable");
+    s.tap("save");
+}
+
+void anchoredChoices(Scene &s) {
+    const auto home = quick();
+    s.show(home);
+    auto picker =
+        Page{{"page", "quick/overlay", "分类", "0", "", "", "", "root,quick", "", {"0", "1", "category"}},
+             {{"line", "food", "吃饭", "✓", "", "", "blue", "tap,plain", "g"},
+              {"line", "travel", "出行", "", "", "", "", "tap,plain", "g"}}};
+    auto anchor = s.node("category").bounds;
+    auto before = visibleGlass(s.window);
+    s.tap("category");
+    s.ledger.update(picker);
+    s.advance(4);
+    require(s.ledger.nodes().empty(), "opening menu exposed stale accessibility nodes");
+    s.validateComposition();
+    s.advance(86);
+    require(!s.ledger.root()->presentedViewController(), "short choices opened a full sheet");
+    require(visibleGlass(s.window) == before + 1, "menu must use exactly one material");
+    auto option = s.node("food").bounds;
+    require(std::abs(option.origin.y - anchor.origin.y) < 16 && option.size.width < anchor.size.width,
+            "menu must originate at the selected value");
+    s.tap("travel", {}, true);
+    s.tap("travel");
+    s.ledger.update(home);
+    s.advance(5);
+    require(s.ledger.nodes().empty(), "closing menu exposed stale accessibility nodes");
+    s.validateComposition();
+    s.advance(91);
+    require(before == visibleGlass(s.window), "menu did not return its material");
+    s.tap("category");
+    s.ledger.update(picker);
+    s.advance(3);
+    s.ledger.update(home);
+    s.advance(96);
+    require(before == visibleGlass(s.window), "rapid reversal left a menu behind");
+    s.tap("category");
+    picker.reduceMotion = true;
+    s.ledger.update(picker);
+    s.advance(2);
+    s.tap("back");
+    s.show(home);
+    s.tap("category");
+    picker.scale = 2.5;
+    picker.rows[1].title = "长度超过紧凑菜单的可用宽度时，应使用可滚动选择列表";
+    s.show(picker);
+    require(s.ledger.root()->presentedViewController() != nullptr, "long labels need a full sheet");
+    s.tap("food");
+    s.show(home);
 }
 
 void keyboard(Scene &s) {
@@ -228,7 +366,7 @@ void keyboard(Scene &s) {
     s.ledger.focus("");
     s.scene->setSafeAreaInsets({24, 0, 48, 0});
     s.advance();
-    require(s.node("amount").bounds.origin.y > 190, "keyboard offset not restored");
+    require(s.node("amount").bounds.origin.y > 115, "keyboard offset not restored");
 }
 
 void stackedPages(Scene &s) {
@@ -279,6 +417,9 @@ void stackedPages(Scene &s) {
                 {"segment", "kind", "", "0", "", "", "", "tap", "g", {"活期", "定期"}},
                 {"segment", "step", "", "-1", "", "", "", "tap", "", {"上月", "本月", "下月"}}}};
     s.show(modal);
+    auto presentation = s.ledger.root()->presentedViewController()->sheetPresentationController();
+    require(presentation && !presentation->prefersGrabberVisible() && presentation->detents().size() == 1,
+            "a single-height editor must not advertise a size handle");
     s.checkButtonIcon("back");
     s.tap("name");
     s.tap("visible");
@@ -313,8 +454,9 @@ void stackedPages(Scene &s) {
 }
 
 void periods(Scene &s) {
-    const Row summary{"hero", "balance", "本月结余", "1,200.00 CNY", "收入 1,250.00   支出 50.00"};
-    const Row months{"segment", "month", "", "-1", "", "", "", "tap", "", {"上月", "本月", "下月"}};
+    const Row summary{"balance", "balance", "本月结余 · CNY",     "1,200.00", "隐藏金额", "Eye", "",
+                      "tap",     "",        {"1,250.00", "50.00"}};
+    const Row months{"period", "month", "2026年12月", "", "", "", "", "tap", "", {"上月", "本月", "下月"}};
     Page history{{"page", "book", "记录", "2", "", "", "", "root", "", {"0", "0"}},
                  {{"top", "search", "搜索", "", "", "Search", "", "tap"},
                   {"top", "filter", "筛选", "", "", "Filter", "", "tap"},
@@ -328,6 +470,9 @@ void periods(Scene &s) {
     s.checkButtonIcon("filter");
     s.tap("month", "0");
     s.tap("month", "0");
+    s.tap("month", "1");
+    s.tap("month", "2");
+    s.tap("balance");
     s.tap("out");
     Page report{{"page", "report", "统计", "1", "", "", "", "root", "", {"0", "0"}},
                 {{"top", "detail", "期间明细", "", "", "Bars", "", "tap"},
@@ -421,6 +566,8 @@ int main() {
         pathPrecision();
         Scene s;
         quickCapture(s);
+        actionMotion(s);
+        anchoredChoices(s);
         keyboard(s);
         stackedPages(s);
         periods(s);

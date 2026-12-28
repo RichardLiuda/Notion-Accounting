@@ -50,7 +50,7 @@ iOS 使用 Keychain，Android 使用 Keystore 保护本机加密令牌的密钥�
 1. 在当年编译 v1.0 的 Windows 账户下按 Win + R，输入 `%USERPROFILE%\.android`，查找 `debug.keystore`。macOS 默认位置为 `~/.android/debug.keystore`。如果设置过自定义目录，在原构建环境查看 [Android Studio 的 signingReport](https://developer.android.com/studio/publish/app-signing) 中的 `Store` 路径。
 2. 将原文件单独保存到本机可信目录，例如 `~/.android/notion-accounting-v1/debug.keystore`，保留原始备份。不要替换本机现有的默认密钥。项目源码和编译生成的 APK 一般不包含签名私钥。
 3. 在 Mac 的项目根目录执行 `./tools/sign-android-v1-update.sh "$HOME/.android/notion-accounting-v1/debug.keystore"`。脚本只接受与上面公开指纹匹配的证书，构建并校验版本、包名、签名和文件对齐。若因别名或口令与 Android 默认值不同而无法读取，可在本机安全环境中设置 `NOTION_V1_KEY_ALIAS`、`NOTION_V1_STORE_PASSWORD` 和 `NOTION_V1_KEY_PASSWORD`，避免把口令写进脚本、聊天或仓库。
-4. 用生成的 `build/delivery/Notion-Accounting-2.1.0-upgrade.apk` 直接安装，看到系统提示「更新」再确认。安装后可按下一节检查旧连接。应用保留旧安装的私有目录，Notion 里的历史交易仍需只读接入和核对。原机若只使用内置配置，需重新填写连接信息。
+4. 用生成的 `build/delivery/Notion-Accounting-2.2.0-upgrade.apk` 直接安装，看到系统提示「更新」再确认。安装后可按下一节检查旧连接。应用保留旧安装的私有目录，Notion 里的历史交易仍需只读接入和核对。原机若只使用内置配置，需重新填写连接信息。
 
 若手机上的旧应用并非 GitHub 发布版，可能需要该安装渠道自己的原签名。缺少匹配密钥时，使用独立包名的并行体验版即可保留旧版。两者无法直接相互读取本地设置。
 
@@ -65,6 +65,10 @@ iOS 使用 Keychain，Android 使用 Keystore 保护本机加密令牌的密钥�
 | 令牌未找到或失效 | 用「打开 Notion 开发者门户」查看原内部连接，令牌只在手机表单里输入。如果原连接已失效，可以新建仅有读取权限的连接并向其共享原始明细库 |
 | 周度、月度总结未找到 | 不影响读取交易，无需补填。原关联和汇总公式都保留 |
 | 四项均未找到 | 核对是否在运行使用原签名的正式包。预览包、开发包和不同 Android 用户空间的设置相互隔离。安装包里内置的值也不会随覆盖更新保留下来。通过原工作区授权可重新找到明细库 |
+
+**如果 1.0 是自行编译的**，旧项目会优先使用「设置」里保存的值，缺项再取构建时写入的常量。只使用内置连接时，手机里可能从未单独保存令牌。直接覆盖安装会替换应用代码，旧包中的常量不会转成新版偏好。相同版本号的不同构建也可能使用不同配置。
+
+请保留旧工程和安装包，避免公开分享含内置连接的文件。可在 [Notion 开发者门户](https://app.notion.com/developers/connections) 核对原工作区的内部连接，只在手机表单中填写令牌。粘贴账本总览页链接后点「只读检查」，核对是否同时发现支出和收入。也可不填链接，使用「查找已授权的旧库」。确认前不会把凭据保存为有效连接。
 
 应用无法从一个页面链接推导出令牌。没有找到本机配置也不能据此判断远端账目被删除。请保留原应用和现有本机数据，先确认可以读取旧库，再决定是否断开旧连接。
 

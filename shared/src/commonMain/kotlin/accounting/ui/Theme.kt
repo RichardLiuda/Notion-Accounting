@@ -1,11 +1,14 @@
 package accounting.ui
 
 import accounting.model.*
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,6 +17,7 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
@@ -23,12 +27,12 @@ import kotlin.math.*
 
 @Immutable
 class Paints(val dark: Boolean) {
-    val canvas = Color(if (dark) 0xff0c0d10 else 0xfff3f4f8)
-    val paper = Color(if (dark) 0xff1c1d22 else 0xffffffff)
-    val inset = Color(if (dark) 0xff2c2d33 else 0xffebedf3)
-    val text = Color(if (dark) 0xfff5f6fa else 0xff171b24)
-    val secondary = Color(if (dark) 0xffa8acb6 else 0xff666d7b)
-    val divider = Color(if (dark) 0xff393941 else 0xffe5e7ed)
+    val canvas = Color(if (dark) 0xff000000 else 0xfff2f2f7)
+    val paper = Color(if (dark) 0xff1c1c1e else 0xffffffff)
+    val inset = Color(if (dark) 0xff2c2c2e else 0xffe9e9ed)
+    val text = Color(if (dark) 0xffffffff else 0xff101012)
+    val secondary = Color(if (dark) 0xffaaaab0 else 0xff68686f)
+    val divider = Color(if (dark) 0xff38383a else 0xffdedee2)
     val blue = Color(if (dark) 0xff58aaff else 0xff0068dc)
     val green = Color(if (dark) 0xff43d5ab else 0xff008367)
     val red = Color(if (dark) 0xffff7779 else 0xffce3e47)
@@ -46,13 +50,14 @@ val LocalAndroid = staticCompositionLocalOf { false }
 val LocalReduced = staticCompositionLocalOf { false }
 val largeText: Boolean
     @Composable get() = LocalDensity.current.fontScale > 1.24f
-val softShape = RoundedCornerShape(21.dp)
+val pageInset = 20.dp
+val softShape = RoundedCornerShape(24.dp)
 val bold = FontWeight.Bold
 val medium = FontWeight.Medium
 val semi = FontWeight.SemiBold
 val regular = FontWeight.Normal
 val white = Color.White
-val actionBlue = Color(0xff0875ef)
+val actionBlue = Color(0xff0071e3)
 
 @Composable
 fun LedgerTheme(
@@ -168,12 +173,13 @@ fun Round(
     bg: Color = Color.Transparent,
     size: Int = 22,
     diameter: Int = 38,
+    enabled: Boolean = true,
     onTap: () -> Unit,
 ) {
     Box(
         Modifier.size(48.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onTap)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onTap)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
@@ -215,13 +221,17 @@ fun Action(
     onTap: () -> Unit,
 ) {
     val color = if (danger) palette.red else palette.blue
-    val fg = if (secondary) color else white
+    val fg = if (!enabled) palette.secondary else if (secondary) color else white
     val bg =
-        if (secondary) color.copy(alpha = 0.11f) else if (danger) Color(0xffdc3446) else actionBlue
+        when {
+            !enabled -> palette.inset
+            secondary -> color.copy(alpha = 0.11f)
+            danger -> Color(0xffdc3446)
+            else -> actionBlue
+        }
     Row(
         Modifier.fillMaxWidth()
             .heightIn(min = 51.dp)
-            .alpha(if (enabled) 1f else .45f)
             .clip(CircleShape)
             .background(bg)
             .clickable(enabled = enabled, role = Role.Button, onClick = onTap)
@@ -271,24 +281,30 @@ fun Line(
     valueColor: Color = palette.secondary,
     destructive: Boolean = false,
     arrow: Boolean = true,
+    expanded: Boolean? = null,
     onTap: (() -> Unit)? = null,
 ) {
     Row(
         Modifier.fillMaxWidth()
-            .heightIn(min = 55.dp)
+            .heightIn(min = 52.dp)
             .then(
                 if (onTap != null) Modifier.clickable(role = Role.Button, onClick = onTap)
                 else Modifier
             )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Badge(icon, accent, 32)
+            Box(
+                Modifier.size(30.dp).background(accent, RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                IconLine(icon, if (accent.luminance() > .47f) Color.Black else white, 18, 2f)
+            }
             Space(12)
         }
         Column(Modifier.weight(1f)) {
-            Label(title, 16, if (destructive) palette.red else palette.text, medium)
+            Label(title, 17, if (destructive) palette.red else palette.text)
             if (detail.isNotBlank()) {
                 Gap(4)
                 Label(detail, 13, palette.secondary)
@@ -302,7 +318,7 @@ fun Line(
             Space(6)
             Label(
                 value,
-                15,
+                16,
                 valueColor,
                 regular,
                 Modifier.widthIn(max = 160.dp),
@@ -311,39 +327,84 @@ fun Line(
         }
         if (onTap != null && arrow) {
             Space(7)
-            IconLine(Symbol.Right, palette.secondary.copy(alpha = .68f), 16, 2.35f)
+            val angle by
+                animateFloatAsState(
+                    targetValue = if (expanded == true) 180f else 0f,
+                    animationSpec = if (LocalReduced.current) snap() else tween(180),
+                    label = "展开选项",
+                )
+            Box(Modifier.rotate(angle)) {
+                IconLine(
+                    if (expanded == null) Symbol.Right else Symbol.Expand,
+                    palette.secondary.copy(alpha = .58f),
+                    16,
+                    2.5f,
+                )
+            }
         }
     }
 }
 
 @Composable
 fun SwitchLine(title: String, checked: Boolean, detail: String = "", onChange: (Boolean) -> Unit) {
+    var drag by remember(checked) { mutableStateOf<Float?>(null) }
+    val update by rememberUpdatedState(onChange)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val position by
+        animateFloatAsState(
+            targetValue = drag ?: if (checked) 1f else 0f,
+            animationSpec =
+                if (LocalReduced.current || drag != null) snap()
+                else spring(dampingRatio = .85f, stiffness = 740f),
+            label = "开关状态",
+        )
     Row(
         Modifier.fillMaxWidth()
-            .heightIn(min = 55.dp)
-            .clickable(role = Role.Switch) { onChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .heightIn(min = 52.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .padding(horizontal = 16.dp, vertical = 9.dp)
             .semantics(mergeDescendants = true) {
                 stateDescription = if (checked) "已开启" else "已关闭"
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Label(title, 16, weight = medium)
+            Label(title, 17)
             if (detail.isNotBlank()) {
-                Gap(4)
+                Gap(3)
                 Label(detail, 13, palette.secondary)
             }
         }
         Space()
+        val progress = (drag ?: position).coerceIn(0f, 1f)
         Box(
-            Modifier.width(49.dp)
-                .height(30.dp)
-                .background(if (checked) Color(0xff31bc63) else palette.inset, CircleShape)
-                .padding(2.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+            Modifier.width(58.dp)
+                .height(32.dp)
+                .pointerInput(checked, rtl) {
+                    detectHorizontalDragGestures(
+                        onDragCancel = { drag = null },
+                        onDragEnd = {
+                            val next = drag?.let { it > .5f }
+                            drag = null
+                            if (next != null && next != checked) update(next)
+                        },
+                    ) { change, _ ->
+                        change.consume()
+                        val x = change.position.x / size.width
+                        drag = (((if (rtl) 1f - x else x) - .3f) / .4f).coerceIn(0f, 1f)
+                    }
+                }
+                .background(lerp(palette.divider, Color(0xff34c759), progress), CircleShape)
+                .padding(3.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            Box(Modifier.size(26.dp).shadow(2.dp, CircleShape).background(white, CircleShape))
+            Box(
+                Modifier.offset(x = 20.dp * progress)
+                    .width(32.dp)
+                    .height(26.dp)
+                    .shadow(2.dp, CircleShape)
+                    .background(white, CircleShape)
+            )
         }
     }
 }
@@ -351,10 +412,10 @@ fun SwitchLine(title: String, checked: Boolean, detail: String = "", onChange: (
 @Composable
 fun Section(title: String, action: String? = null, onTap: () -> Unit = {}) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 4.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp, top = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Label(title, 19, weight = bold, modifier = Modifier.weight(1f).semantics { heading() })
+        Label(title, 17, weight = semi, modifier = Modifier.weight(1f).semantics { heading() })
         if (action != null) TextAction(action, onTap = onTap)
     }
 }
@@ -366,55 +427,108 @@ fun Hint(text: String, color: Color = palette.secondary) {
         13,
         color,
         regular,
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
     )
+}
+
+/**
+ * Shared by the compatibility tab bar and in-page controls. Dragging only previews a position.
+ * Committing once on release prevents accidental route changes or discarded drafts.
+ */
+@Composable
+fun SelectionTrack(
+    count: Int,
+    selected: Int,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    raised: Boolean = false,
+    onSelect: (Int) -> Unit,
+    cells: @Composable RowScope.(preview: Int) -> Unit,
+) {
+    if (count < 1) return
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val reduced = LocalReduced.current
+    var drag by remember(count, selected) { mutableStateOf<Float?>(null) }
+    val choose by rememberUpdatedState(onSelect)
+    val position by
+        animateFloatAsState(
+            targetValue = drag ?: selected.toFloat(),
+            animationSpec =
+                if (reduced || drag != null) snap()
+                else spring(dampingRatio = .88f, stiffness = 660f),
+            label = "选择位置",
+        )
+    Box(
+        modifier.fillMaxWidth().selectableGroup().pointerInput(count, selected, rtl) {
+            fun preview(x: Float, y: Float): Float? {
+                val margin = 36.dp.toPx()
+                if (y < -margin || y > size.height + margin) return null
+                val point = if (rtl) size.width - x else x
+                return (point / size.width.coerceAtLeast(1) * count - .5f).coerceIn(0f, count - 1f)
+            }
+            detectHorizontalDragGestures(
+                onDragStart = { drag = preview(it.x, it.y) },
+                onDragCancel = { drag = null },
+                onDragEnd = {
+                    val next = drag?.roundToInt()
+                    drag = null
+                    if (next != null && next != selected) choose(next)
+                },
+            ) { change, _ ->
+                change.consume()
+                drag = preview(change.position.x, change.position.y)
+            }
+        }
+    ) {
+        Box(Modifier.matchParentSize()) {
+            Box(
+                Modifier.fillMaxWidth(1f / count)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        translationX = size.width * (drag ?: position) * if (rtl) -1f else 1f
+                    }
+                    .then(if (raised) Modifier.shadow(2.dp, CircleShape) else Modifier)
+                    .background(tint, CircleShape)
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            cells(drag?.roundToInt() ?: selected)
+        }
+    }
 }
 
 @Composable
 fun Segment(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    var drag by remember { mutableStateOf<Int?>(null) }
-    val choose by rememberUpdatedState(onSelect)
-    Row(
-        Modifier.fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (palette.dark) Color(0xff34363c) else Color(0xffe3e5ec))
-            .padding(3.dp)
-            .pointerInput(labels.size) {
-                fun position(x: Float) =
-                    floor(x * labels.size / size.width).toInt().coerceIn(labels.indices)
-                detectHorizontalDragGestures(
-                    onDragStart = { drag = position(it.x) },
-                    onDragCancel = { drag = null },
-                    onDragEnd = {
-                        drag?.let { choose(it) }
-                        drag = null
-                    },
-                ) { change, _ ->
-                    drag = position(change.position.x)
-                }
-            }
-    ) {
+    SelectionTrack(
+        count = labels.size,
+        selected = selected,
+        tint = if (palette.dark) Color(0xff636366) else white,
+        modifier =
+            Modifier.clip(CircleShape)
+                .background(if (palette.dark) Color(0xff363638) else Color(0xffe3e3e8))
+                .padding(3.dp),
+        raised = true,
+        onSelect = onSelect,
+    ) { preview ->
         labels.forEachIndexed { i, title ->
-            val chosen = i == (drag ?: selected)
-            val shape = RoundedCornerShape(13.dp)
             Box(
                 Modifier.weight(1f)
-                    .heightIn(min = 42.dp)
+                    .heightIn(min = 38.dp)
                     .fillMaxHeight()
-                    .then(
-                        if (chosen)
-                            Modifier.shadow(2.dp, shape)
-                                .background(if (palette.dark) Color(0xff555860) else white, shape)
-                        else Modifier
-                    )
-                    .clip(shape)
-                    .clickable(role = Role.Tab) { onSelect(i) }
-                    .semantics { this.selected = selected == i }
-                    .padding(horizontal = 2.dp, vertical = 5.dp),
+                    .clip(CircleShape)
+                    .selectable(selected == i, role = Role.Tab) { onSelect(i) }
+                    .padding(horizontal = 3.dp, vertical = 5.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Label(title, 15, weight = if (chosen) semi else regular, align = TextAlign.Center)
+                Label(
+                    title,
+                    15,
+                    weight = if (preview == i) semi else regular,
+                    align = TextAlign.Center,
+                )
             }
         }
     }
@@ -446,6 +560,27 @@ fun Empty(
     }
 }
 
+/** Only the outer corners are rounded. Rows remain lazy even for years of history. */
+internal fun <T> LazyListScope.groupedRows(
+    values: List<T>,
+    key: (T) -> Any,
+    indent: Int = 58,
+    content: @Composable (T) -> Unit,
+) {
+    itemsIndexed(values, key = { _, item -> key(item) }) { index, item ->
+        val top = if (index == 0) 24.dp else 0.dp
+        val bottom = if (index == values.lastIndex) 24.dp else 0.dp
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(top, top, bottom, bottom))
+                .background(palette.paper)
+        ) {
+            content(item)
+            if (index != values.lastIndex) Rule(indent)
+        }
+    }
+}
+
 @Composable
 fun ScreenList(root: Boolean = false, body: LazyListScope.() -> Unit) {
     val bottom =
@@ -459,8 +594,8 @@ fun ScreenList(root: Boolean = false, body: LazyListScope.() -> Unit) {
             Modifier.widthIn(max = 700.dp).fillMaxSize(),
             contentPadding =
                 PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
+                    start = pageInset,
+                    end = pageInset,
                     top = 8.dp,
                     bottom = bottom.dp,
                 ),

@@ -395,12 +395,7 @@ private fun LegacySheet() {
                     Line(key, value)
                 }
             }
-            Hint(
-                when {
-                    !s.previousNotion.hasToken -> "请在 Notion 开发者门户查看原内部连接令牌，仅在本机填写。"
-                    else -> "已自动填入可用配置。确认接入后才将令牌移入本机安全存储。"
-                } + "周、月总结不必填写。"
-            )
+            Hint(form.setupHint)
             Panel {
                 Input("内部连接令牌", form.token, "仅存入本机安全凭据库", secure = true) { form.token = it }
                 Rule()

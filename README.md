@@ -1,4 +1,4 @@
-# Notion Accounting 2.1
+# Notion Accounting 2.2
 
 在 iPhone 和 Android 手机上离线记账，按实际到账日记录工资，用自己的 Notion 同步。打开应用就是「添加交易」。默认支出、吃饭，填金额后点「记一笔支出」即可。
 
@@ -6,7 +6,14 @@
 | --- | --- | --- | --- |
 | ![UiUi 添加交易](docs/screens/android-quick.png) | ![核对收支与结余](docs/screens/android-ledger.png) | ![夜间使用的玻璃界面](docs/screens/android-dark.png) | ![iPhone 快速添加](docs/screens/ios-quick.png) |
 
-截图取自模拟器，使用虚构账目。当前交付范围为 iPhone 和 Android 手机，桌面端暂缓。
+截图取自模拟器，使用虚构账目。iPhone 和 Android 手机按竖屏设计。桌面端暂缓。
+
+## 2.2 的交互变化
+
+- **快速记账**　首页保留 1.0 的操作顺序和默认分类。左右拖动已选的收入或支出，松开时才切换方向。输入金额时仍能直接提交。点击分类后，可在[当前行旁的菜单](docs/screens/android-menu.png)选择常用项，空间不足时改用可滚动的列表。
+- **看账**　左右箭头翻页，点「本月」或「今天」回到当前日期。结余下方分别列出收入和支出。点汇总标题旁的眼睛，切换浏览时的金额显示。
+- **界面层级**　参照 iPhone 的「设置」「钱包」和「日历」，分别处理分组列表、金额层级和日期操作。按 [Apple 材质指南](https://developer.apple.com/design/human-interface-guidelines/materials)，玻璃集中在导航、浮动按钮和菜单。输入区、图表和流水采用稳定底色。[单档编辑面板](https://developer.apple.com/design/human-interface-guidelines/sheets)省去拖动横杠，保留明确的关闭入口和未保存更改提示。
+- **显示方向**　Android 主界面和 iPhone 仅声明竖屏。按 [Android 17 大屏适配规则](https://developer.android.com/about/versions/17/changes/ff-restrictions-ignored)，平板和部分展开的折叠屏可能由系统决定方向。
 
 ## 开始记账
 
@@ -50,7 +57,7 @@
 
 ## 从源码运行
 
-共享层使用 Kotlin Multiplatform、Compose Multiplatform、Room / SQLite 和 Ktor。iOS 由 SwiftUI 管理导航栈、标签栏和系统面板。Android 默认用 [UiUi](https://github.com/ktiays/UiUi) 的 C++ 控件、导航与液态玻璃效果，通过 [IPR](https://github.com/ktiays/IPR) 的 Vulkan 后端渲染。系统键盘和无障碍服务与该视图树共用命中区域。无法初始化 Vulkan 的设备才会加载兼容界面，使用同一个本机账本和同步逻辑。最低版本为 **iOS 16** 和 **Android 8.0（API 26）**。
+共享层使用 Kotlin Multiplatform、Compose Multiplatform、Room / SQLite 和 Ktor。iPhone 使用 SwiftUI 的原生快速记账表单、分段控件、导航栈、标签栏和系统面板。iOS 26 及以上使用系统玻璃主按钮，较早系统使用突出按钮。其他页面在原生容器中复用 Compose 内容。Android 默认用 [UiUi](https://github.com/ktiays/UiUi) 的 C++ 控件、导航与液态玻璃效果，通过 [IPR](https://github.com/ktiays/IPR) 的 Vulkan 后端渲染。系统键盘和无障碍服务与该视图树共用命中区域。无法初始化 Vulkan 的设备才会加载兼容界面，使用同一个本机账本和同步逻辑。最低版本为 **iOS 16** 和 **Android 8.0（API 26）**。
 
 开发环境使用 Gradle Wrapper、JDK 22、Android SDK Platform 37.2、Build Tools 37.0.0、NDK 29.0.14206865 和 CMake 3.22.1。首次构建需要 Python 3 和 curl，[依赖脚本](tools/fetch-uiui.py) 会校验固定版本的 UiUi 和 IPR 源码，缓存在未跟踪的 `.native-deps` 目录中。Gradle 可通过 `ANDROID_HOME` 或未跟踪的 `local.properties` 中的 `sdk.dir` 找到 SDK。构建时无需 Notion 令牌。
 
@@ -74,7 +81,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 | 用途 | 构建方法 | 安装效果 |
 | --- | --- | --- |
-| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.1.0-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.2.0-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
 | 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion Accounting Preview」，数据独立 |
 | 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
 

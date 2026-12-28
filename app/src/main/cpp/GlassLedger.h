@@ -43,7 +43,6 @@ class Glyphs {
     explicit Glyphs(PathLookup lookup) : path_(std::move(lookup)) {}
     std::shared_ptr<const uiui::Image> icon(std::string name, int points = 22);
     std::shared_ptr<ipr::LayerContent> tab(int index, const std::string &title, bool bold, double scale);
-    std::shared_ptr<const uiui::Image> background(bool dark);
 
   private:
     PathLookup path_;

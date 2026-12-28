@@ -157,12 +157,7 @@ private fun GlassPage.recoverScreen() {
                 line(label, value, tone = if (value == "未找到") "secondary" else "green")
             }
         }
-        hint(
-            when {
-                !s.previousNotion.hasToken -> "请在 Notion 开发者门户查看原内部连接令牌，仅在本机填写。"
-                else -> "已自动填入可用配置，确认接入后才保存到本机安全凭据库。"
-            } + "周、月总结无需填写。"
-        )
+        hint(form.setupHint)
         group {
             input("内部连接令牌", form.token, "仅保存在本机", "secure") { form.token = it }
             input("账本首页或交易库链接", form.link, "可留空，或粘贴链接、ID") { form.link = it }

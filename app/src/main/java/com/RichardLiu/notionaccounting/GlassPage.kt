@@ -1,5 +1,6 @@
 package com.RichardLiu.notionaccounting
 
+import accounting.model.Money
 import accounting.ui.LedgerSession
 import androidx.compose.runtime.*
 import java.util.concurrent.atomic.AtomicLong
@@ -26,6 +27,7 @@ internal sealed class GlassOverlay(val title: String) {
         val options: List<Pair<String, String>>,
         val selected: String,
         val select: (String) -> Unit,
+        val anchor: String,
     ) : GlassOverlay(title) {
         var filter by mutableStateOf("")
         var offset by
@@ -70,6 +72,7 @@ internal class GlassPage(
         private set
 
     private var groups = 0
+    private var sourceKey = ""
     private val counts = mutableMapOf<String, Int>()
 
     @Suppress("UNCHECKED_CAST")
@@ -112,7 +115,12 @@ internal class GlassPage(
             if (!enabled) add("disabled")
             if (flags.isNotBlank()) add(flags)
         }
-        if (action != null && enabled) events[key] = action
+        if (action != null && enabled) {
+            events[key] = {
+                sourceKey = key
+                action(it)
+            }
+        }
         if (kind == "input" && enabled) inputs[key] = value
         val display = if ("secure" in flags.split(',') && value.isNotEmpty()) "••••••••" else value
         rows +=
@@ -138,6 +146,25 @@ internal class GlassPage(
 
     fun hero(title: String, value: String, detail: String = "", tone: String = "normal") =
         row("hero", title, value, detail, tone = tone)
+
+    fun balance(title: String, currency: String, net: String, income: String, expense: String) {
+        val hide = s.mask
+        row(
+            "balance",
+            "$title · $currency",
+            net,
+            if (hide) "显示金额" else "隐藏金额",
+            if (hide) "Hide" else "Eye",
+            extra = listOf(income, expense),
+        ) {
+            s.toggleMask()
+        }
+    }
+
+    fun period(title: String, steps: List<String>, select: (Int) -> Unit) =
+        row("period", title, extra = steps) { raw ->
+            raw.toIntOrNull()?.takeIf { it in 0..2 }?.let(select)
+        }
 
     fun line(
         title: String,
@@ -218,12 +245,24 @@ internal class GlassPage(
                 ?.let(action)
         }
 
-    fun chart(title: String, labels: List<String>, values: List<Float>, tone: String = "blue") =
+    fun chart(title: String, labels: List<String>, values: List<String>, tone: String = "blue") =
         row(
             "chart",
             title,
             tone = tone,
-            extra = labels.zip(values).flatMap { listOf(it.first, it.second.toString()) },
+            extra = labels.zip(values).flatMap { listOf(it.first, it.second) },
+        )
+
+    fun quickAmount(value: String, currency: String, enabled: Boolean, change: (String) -> Unit) =
+        row(
+            "input",
+            "金额",
+            value,
+            currency,
+            flags = "decimal,amount",
+            enabled = enabled,
+            extra = listOf(Money.text(0, currency)),
+            action = change,
         )
 
     fun direction(expense: Boolean, choose: (Boolean) -> Unit) =
@@ -234,7 +273,13 @@ internal class GlassPage(
     fun category(selected: String, tags: List<String>, choose: (String) -> Unit) =
         row("category", "分类", selected, icon = "Bars") {
             memory.overlay =
-                GlassOverlay.Choose("分类", tags.map { tag -> tag to tag }, selected, choose)
+                GlassOverlay.Choose(
+                    "分类",
+                    tags.map { tag -> tag to tag },
+                    selected,
+                    choose,
+                    sourceKey,
+                )
         }
 
     fun picker(
@@ -245,7 +290,7 @@ internal class GlassPage(
     ) {
         val choice = options.find { it.first == selected }?.second ?: selected.ifBlank { "请选择" }
         line(title, choice, enabled = options.isNotEmpty()) {
-            memory.overlay = GlassOverlay.Choose(title, options, selected, action)
+            memory.overlay = GlassOverlay.Choose(title, options, selected, action, sourceKey)
         }
     }
 
@@ -311,6 +356,13 @@ internal class GlassPage(
 
     fun finish(flags: String, depth: Int, overlay: Boolean): Array<Array<String>> {
         val path = if (overlay) "$route/overlay" else route
+        // Only a compact set of choices on a live source can use an anchored menu.
+        // Search, nested forms and recovery after recreation retain the full page sheet.
+        val anchor =
+            (memory.overlay as? GlassOverlay.Choose)
+                ?.takeIf { overlay && depth == 0 && it.options.size in 1..14 }
+                ?.anchor
+                .orEmpty()
         val navigation =
             flags +
                 (if (back != null && !overlay) ",guard" else "") +
@@ -328,6 +380,7 @@ internal class GlassPage(
                 "",
                 depth.toString(),
                 if (overlay) "1" else "0",
+                anchor,
             )
         if (s.message.isNotEmpty()) row("toast", s.message)
         return arrayOf(header, *rows.toTypedArray())

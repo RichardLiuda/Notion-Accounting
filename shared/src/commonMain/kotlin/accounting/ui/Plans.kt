@@ -32,20 +32,17 @@ fun PlansPage() {
                     }
                 if (pending.isNotEmpty()) {
                     item { Section("单次收入") }
-                    items(pending, key = { it.id }) { e ->
-                        Panel {
-                            Line(
-                                e.category,
-                                if (s.mask) "••••••"
-                                else Money.text(e.minor, b.account(e.account).currency),
-                                "${e.date} · ${b.account(e.account).label}",
-                                Symbol.Clock,
-                                palette.orange,
-                            ) {
-                                s.host.open("post/${e.id}", "确认到账", true)
-                            }
+                    groupedRows(pending, key = { it.id }) { e ->
+                        Line(
+                            e.category,
+                            if (s.mask) "••••••"
+                            else Money.text(e.minor, b.account(e.account).currency),
+                            "${e.date} · ${b.account(e.account).label}",
+                            Symbol.Clock,
+                            palette.orange,
+                        ) {
+                            s.host.open("post/${e.id}", "确认到账", true)
                         }
-                        Gap(7)
                     }
                 }
                 val groups =
@@ -56,7 +53,7 @@ fun PlansPage() {
                     )
                 for ((title, rows) in groups) if (rows.isNotEmpty()) {
                     item { Section(title) }
-                    items(rows, key = { it.key }) { ScheduleLine(it) }
+                    groupedRows(rows, key = { it.key }) { ScheduleLine(it) }
                 }
             }
             1 -> {
@@ -86,7 +83,7 @@ fun PlansPage() {
             2 -> {
                 if (history.isEmpty())
                     item { Empty(Symbol.Clock, "没有处理记录", "实收、跳过和差额结清的期次会显示在这里。") }
-                items(history, key = { it.key }) { ScheduleLine(it) }
+                groupedRows(history, key = { it.key }) { ScheduleLine(it) }
             }
         }
     }
@@ -105,23 +102,20 @@ private fun ScheduleLine(due: Occurrence) {
             else -> "待确认"
         }
     val show = if (due.completed) due.paid else due.remaining
-    Panel {
-        Line(
-            plan.title,
-            if (s.mask) "••••••" else Money.text(show, plan.currency) + " " + plan.currency,
-            "${due.due} · $label",
-            if (due.completed) Symbol.Check else Symbol.Calendar,
-            when {
-                due.completed -> palette.green
-                due.due < s.day -> palette.orange
-                else -> palette.blue
-            },
-            valueColor = palette.text,
-        ) {
-            s.host.open("receive/${due.key}", "核对到账", true)
-        }
+    Line(
+        plan.title,
+        if (s.mask) "••••••" else Money.text(show, plan.currency) + " " + plan.currency,
+        "${due.due} · $label",
+        if (due.completed) Symbol.Check else Symbol.Calendar,
+        when {
+            due.completed -> palette.green
+            due.due < s.day -> palette.orange
+            else -> palette.blue
+        },
+        valueColor = palette.text,
+    ) {
+        s.host.open("receive/${due.key}", "核对到账", true)
     }
-    Gap(8)
 }
 
 @Composable

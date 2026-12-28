@@ -53,9 +53,13 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
             val title =
                 when {
                     key == "page" -> page.title
-                    key == "back" -> if (page.model.modal != null) "关闭" else "返回"
+                    key == "back" ->
+                        if (page.model.modal != null || page.back != null) "关闭" else "返回"
                     key == "tab" -> tabs.getOrNull(index).orEmpty()
                     row == null -> continue
+                    row[0] == "balance" ->
+                        "${row[2]}，${row[3]}，收入 ${row[9]}，支出 ${row[10]}，${row[4]}"
+                    row[0] == "period" -> if (index in 0..2) "${row[2]}，${row[9 + index]}" else ""
                     row[0] in listOf("direction", "segment", "calendar") ->
                         if (index >= 0) row.getOrNull(9 + index).orEmpty() else ""
                     row[0] == "input" && row[7].contains("secure") -> row[2]
@@ -70,7 +74,10 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
                 }
             if (title.isBlank()) continue
             val selector =
-                if (key == "tab" || row?.first() in listOf("segment", "direction", "calendar"))
+                if (
+                    key == "tab" ||
+                        row?.first() in listOf("segment", "direction", "calendar", "period")
+                )
                     value
                 else ""
             var id = "${page.surfaceId}/$key/$selector".hashCode() and Int.MAX_VALUE
@@ -133,6 +140,8 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
         if (item.key == "tab") node.isSelected = bridge.page?.model?.tab?.toString() == item.value
         if (row != null && kind in listOf("segment", "direction", "calendar"))
             node.isSelected = row[3] == item.value
+        if (row != null && kind == "line" && "plain" in flags && row[3] == "✓")
+            node.isSelected = true
         if (kind == "toggle") {
             node.isCheckable = true
             node.isChecked = row[3] == "1"

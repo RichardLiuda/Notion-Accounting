@@ -16,7 +16,7 @@ internal fun GlassPage.ledgerScreen() {
             (filter.allTime || e.date in month..month.monthEnd()) &&
                 (!filter.active || filter.matches(b, e))
         }
-    fun period(offset: Int) {
+    fun shiftPeriod(offset: Int) {
         val target = if (offset == 0) s.day.monthStart() else month.monthShift(offset)
         if (target.year in 1900..2200) {
             s.month = target
@@ -33,8 +33,8 @@ internal fun GlassPage.ledgerScreen() {
             else -> "结余"
         }
     val date = if (filter.allTime) "全部日期" else "${month.year}年${month.month.number}月"
-    summary(b.totals(rows), "$date · $label")
-    segment(listOf("上月", "本月", "下月"), -1) { period(it - 1) }
+    period(date, listOf("上月", "本月", "下月")) { shiftPeriod(it - 1) }
+    summary(b.totals(rows), label)
     if (filter.active) {
         line("已筛选 · ${rows.size} 笔", "清除", filter.text, "Filter", "blue", plain = true) {
             s.search = Search()
@@ -106,7 +106,7 @@ internal fun GlassPage.ledgerScreen() {
             }
             !current -> {
                 hint("这个月还没有流水。")
-                action("返回本月", "secondary") { period(0) }
+                action("返回本月", "secondary") { shiftPeriod(0) }
             }
             else -> {
                 hint("这个月还没有流水。离线也能记账。")

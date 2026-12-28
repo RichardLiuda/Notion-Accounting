@@ -66,12 +66,8 @@ internal fun LedgerSession.display(minor: Long, currency: String, sign: String =
 
 internal fun GlassPage.summary(totals: Totals, label: String) {
     val base = s.current.settings.base
-    hero(
-        label,
-        s.display(totals.net, base),
-        if (s.mask) "金额已隐藏"
-        else "收入 ${Money.text(totals.income, base)}   支出 ${Money.text(totals.expense, base)}",
-    )
+    fun value(amount: Long) = if (s.mask) "••••••" else Money.text(amount, base)
+    balance(label, base, value(totals.net), value(totals.income), value(totals.expense))
     val excluded = buildList {
         if (totals.pending > 0) add("待到账 ${totals.pending} 笔")
         if (totals.missing > 0) add("待折算 ${totals.missing} 笔")

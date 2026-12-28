@@ -29,12 +29,12 @@ internal fun GlassPage.reportScreen() {
         val steps =
             if (range == Range.DAY) listOf("前一天", "今天", "后一天")
             else listOf("上${range.label}", "今天", "下${range.label}")
-        segment(steps, -1) { index ->
+        period(span.label, steps) { index ->
             val candidate = if (index == 1) s.day else s.reportDate.step(range, index - 1)
             if (candidate.year in 1900..2200) s.reportDate = candidate
         }
     }
-    summary(b.totals(entries), if (range == Range.CUSTOM) "期间结余" else "${span.label} · 结余")
+    summary(b.totals(entries), "期间结余")
     group {
         if (pending.isNotEmpty()) {
             line("待到账", "${pending.size} 笔", b.unreported(pending, s.mask), "Clock", "orange") {
@@ -169,7 +169,7 @@ private fun GlassPage.trend(span: Span, rows: List<Entry>, income: Boolean) {
         chart(
             title,
             visible.map { (day, _) -> if (monthly) "${day.month.number}月" else "${day.day}日" },
-            visible.map { it.second.toFloat() },
+            visible.map { Money.text(it.second, base, grouped = false) },
             tone,
         )
         if (size > visible.size)

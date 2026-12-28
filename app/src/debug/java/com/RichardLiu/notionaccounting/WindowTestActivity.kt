@@ -10,14 +10,14 @@ class WindowTestActivity : MainActivity() {
     private val database = "window-test-${UUID.randomUUID()}.db"
 
     internal override val model: MobileModel by lazy {
-        IsolatedModel(application, database)
+        IsolatedModel(application, database, intent.getBooleanExtra("test-legacy", false))
     }
 
-    private class IsolatedModel(app: Application, file: String) :
+    private class IsolatedModel(app: Application, file: String, private val legacy: Boolean) :
         MobileModel(app, androidStore(app, file)) {
         override fun alerts(values: List<Reminder>, requestPermission: Boolean) = Unit
 
-        override fun previousDatabase(): String? = null
+        override fun previousDatabase(): String? = if (legacy) "4".repeat(32) else null
 
         override fun previousSummary(weekly: Boolean) = false
 
