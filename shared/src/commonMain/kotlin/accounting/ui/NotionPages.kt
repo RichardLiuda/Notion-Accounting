@@ -496,128 +496,159 @@ private fun LegacySheet() {
 @Composable
 fun LegacyReview() {
     val s = app
-    val b = s.current
-    val sources = s.legacySources
-    var chosen by remember { mutableStateOf(sources.firstOrNull()?.source.orEmpty()) }
-    val source = sources.find { it.source == chosen } ?: sources.firstOrNull()
-    val pending = b.legacy.filter { it.source == source?.source }
-    var accountId by remember { mutableStateOf(b.activeAccounts.first().id) }
-    var type by remember(source) { mutableStateOf(source?.suggested?.label.orEmpty()) }
-    var tag by remember(source) { mutableStateOf("") }
-    var month by remember(source) { mutableStateOf("") }
-    var single by remember(source) { mutableStateOf("") }
-    var date by remember(source) { mutableStateOf("") }
-    var confirm by remember(source) { mutableStateOf(false) }
-    val a = b.account(accountId)
-    val filtered = pending.filter {
-        (tag.isEmpty() || it.tag == tag) &&
-            (month.isEmpty() || it.day?.toString()?.take(7) == month)
+    val form = remember(s) { LegacyReviewForm(s) }
+    val source = form.source
+    val batch = form.batch
+    val single = form.single
+    val issues = form.showingIssues
+    val selected = form.selection
+    var confirmation by remember { mutableStateOf<LegacyImport?>(null) }
+    @Composable
+    fun directionPicker() {
+        Picker(
+            "收支方向",
+            form.direction?.label.orEmpty(),
+            listOf("支出", "收入").options(),
+            onPick = form::selectDirection,
+        )
     }
-    val rows = filtered.filter { single.isEmpty() || it.id == single }
-    val amount = rows.map { Money.parse(it.amount.removePrefix("-"), a.currency) }
-    val invalid = rows.count {
-        Money.parse(it.amount.removePrefix("-"), a.currency).let { it == null || it == 0L } ||
-            it.day == null && date.isEmpty()
+    @Composable
+    fun submit() {
+        if (selected != null && selected.replacements > 0)
+            Hint("其中 ${selected.replacements} 笔会更新本机已有记录。", palette.orange)
+        Action(form.button, enabled = form.canCommit) {
+            if (selected == null) return@Action
+            if (selected.replacements == 0) form.commit(selected) else confirmation = selected
+        }
     }
-    val changed = rows.count { b.documents.containsKey("import:${it.page}") }
-    Editor("旧账核对") {
+    Editor(
+        "旧账核对",
+        footer = {
+            if (source != null && !form.selectionChanged && (single != null || !issues)) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(
+                        Modifier.widthIn(max = 680.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = pageInset, vertical = 10.dp)
+                    ) {
+                        submit()
+                    }
+                }
+            }
+        },
+    ) {
         if (source == null) {
             Hint("旧账已全部核对")
             return@Editor
         }
+        if (form.selectionChanged) {
+            Hint("这笔旧账已变化，请重新选择记录。")
+            Action("返回核对列表") { form.select(null) }
+            return@Editor
+        }
+        if (single != null) {
+            Panel { Line("返回核对列表", source.title) { form.select(null) } }
+            Gap()
+            Panel {
+                Line(single.caption, form.price(single), single.problems(form.account.currency))
+                if (form.correctingAmount) {
+                    Rule()
+                    Field(
+                        form.amount,
+                        "核实金额 · ${form.priceHint}",
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        decimal = true,
+                        label = "核实金额",
+                    ) {
+                        form.amount = it
+                    }
+                }
+                Rule()
+                DateLine("发生日期", form.displayedDate) { form.date = it }
+                Rule()
+                Line("账户与币种", form.account.label)
+                Rule()
+                directionPicker()
+            }
+            Hint(form.correctionHint)
+            return@Editor
+        }
         Panel {
-            if (sources.size > 1)
-                Picker("明细库", source.source, sources.map { it.source to it.title }) { chosen = it }
+            if (form.sources.size > 1)
+                Picker(
+                    "明细库",
+                    source.source,
+                    form.sources.map { it.source to it.title },
+                    onPick = form::selectSource,
+                )
             else Line("明细库", source.title)
             Rule()
-            Picker(
-                "按分类",
-                tag,
-                pending.map { it.tag }.filter { it.isNotEmpty() }.distinct().options(),
-                "全部",
-            ) {
-                tag = it
-                single = ""
-                date = ""
-            }
+            Picker("按分类", form.tag, form.tags.options(), "全部", form::selectTag)
+            Rule()
+            Picker("按月份", form.month, form.months.options(), "全部", form::selectMonth)
             Rule()
             Picker(
-                "按月份",
-                month,
-                pending.mapNotNull { it.day?.toString()?.take(7) }.distinct().options(),
-                "全部",
-            ) {
-                month = it
-                single = ""
-                date = ""
-            }
+                "账户与币种",
+                form.account.id,
+                s.current.activeAccounts.choices(),
+                onPick = form::selectAccount,
+            )
             Rule()
-            Picker(
-                "逐条核对",
-                single,
-                filtered.map {
-                    it.id to
-                        "${it.day ?: "缺日期"} · ${it.description.ifBlank { it.title }} · ${if (s.mask) "••••" else it.amount}"
-                },
-                "所选范围全部",
-            ) {
-                single = it
-                date = ""
-            }
-            Rule()
-            Picker("账户与币种", accountId, b.activeAccounts.choices()) { accountId = it }
-            Rule()
-            Picker("收支方向", type, listOf("支出", "收入").options()) { type = it }
-            if (rows.size == 1) {
-                Rule()
-                DateLine("发生日期", date.ifBlank { rows.first().day?.toString().orEmpty() }) {
-                    date = it
-                }
-            }
+            directionPicker()
         }
         Gap()
-        Panel {
-            Line("核对范围", "${rows.size} 笔")
-            Line(
-                "绝对金额合计",
-                if (s.mask) "••••"
-                else "${Money.text(amount.filterNotNull().sum(),a.currency)} ${a.currency}",
-            )
-            rows.take(8).forEach { r ->
-                Rule()
-                Line(
-                    r.description.ifBlank { r.title }.ifBlank { "未命名" },
-                    if (s.mask) "••••" else r.amount,
-                    "${r.day ?: "无日期"} · ${r.tag}",
-                )
-            }
+        if (batch.ready.isNotEmpty() && batch.issues.isNotEmpty()) {
+            Segment(form.counts, if (issues) 1 else 0) { form.showIssues(it == 1) }
+            Gap()
         }
-        if (invalid > 0) Hint("$invalid 笔缺有效金额或日期。可逐条补日期，或在旧库修正后同步。", palette.orange)
-        if (changed > 0) Hint("其中 $changed 笔在旧库有更新，确认后将按本次选择覆盖本地原导入记录。", palette.orange)
-        source.suggested?.let { Hint("根据当前明细库预选了${it.label}，请核对收支方向。") }
-        Hint("请先核对原账使用的币种。金额按绝对值录入，收支方向以你的选择为准。")
-        Action(
-            "确认 ${rows.size} 笔$type",
-            enabled = rows.isNotEmpty() && type.isNotEmpty() && invalid == 0,
+        if (batch.issues.isNotEmpty()) {
+            if (issues)
+                Hint(
+                    "待处理 ${batch.issues.size} 笔。${form.reasonSummary}。点一笔核对，暂不计入余额。",
+                    palette.orange,
+                )
+            else Hint("本次跳过 ${form.reasonSummary}。", palette.orange)
+        }
+        if (!issues) {
+            Panel { Line("本次入账合计", form.totalText) }
+            Hint("按金额绝对值计入${form.account.label}，请核对收支方向和币种。")
+            Gap()
+        }
+        val rows = form.visible
+        if (rows.isEmpty()) Hint("当前筛选范围内没有记录")
+        val pages = rows.indices.step(40).toList()
+        var offset by remember(rows) { mutableIntStateOf(0) }
+        if (pages.size > 1) {
+            Panel {
+                Picker(
+                    "共 ${rows.size} 条",
+                    offset.toString(),
+                    pages.mapIndexed { i, start ->
+                        start.toString() to "第 ${i + 1} 页"
+                    },
+                ) {
+                    offset = it.toInt()
+                }
+            }
+            Gap()
+        }
+        if (rows.isNotEmpty())
+            Panel {
+                rows.subList(offset, minOf(offset + 40, rows.size)).forEachIndexed { i, row ->
+                    if (i > 0) Rule()
+                    Line(row.caption, form.price(row), form.subtitle(row)) { form.select(row) }
+                }
+            }
+    }
+    confirmation?.let { request ->
+        Confirm(
+            "更新已导入的记录？",
+            "本次导入 ${request.rows.size} 笔，其中 ${request.replacements} 笔会替换本机对应流水。",
+            "确认更新",
+            cancel = { confirmation = null },
         ) {
-            confirm = true
+            confirmation = null
+            form.commit(request)
         }
     }
-    if (confirm)
-        Confirm(
-            "确认入账？",
-            "将 ${rows.size} 笔记录为 ${a.label} 的$type。",
-            "入账",
-            cancel = { confirm = false },
-        ) {
-            confirm = false
-            s.save(success = "已核对 ${rows.size} 笔") {
-                it.importLegacy(
-                    rows,
-                    a,
-                    if (type == "支出") Direction.EXPENSE else Direction.INCOME,
-                    date.takeIf { it.isNotBlank() }?.let { LocalDate.parse(it) },
-                )
-            }
-        }
 }

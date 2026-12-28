@@ -55,6 +55,7 @@ internal class GlassPage(
     var title: String,
     private val memory: GlassMemory,
 ) {
+    val overlayVisible = memory.overlay != null
     val surfaceId = memory.overlay?.surfaceId ?: memory.surfaceId
     val s: LedgerSession
         get() = model.session

@@ -109,6 +109,7 @@ open class MainActivity : ComponentActivity() {
     private var glass: GlassBridge? = null
 
     private fun showRenderer() {
+        GlassTrace.renderer(model.useGlass, model.glassUnavailable)
         glass?.close()
         glass = null
         // Keep the same Activity, model, navigation stack and drafts. Compose starts

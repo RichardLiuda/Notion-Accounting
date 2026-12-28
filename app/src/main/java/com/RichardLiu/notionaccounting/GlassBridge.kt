@@ -37,6 +37,7 @@ internal class GlassBridge(
     }
 
     val container = FrameLayout(activity)
+    val trace = GlassTrace()
     private val loop = RenderLoop(this, ::redraw)
     private val wakePosted = AtomicBoolean()
 
@@ -59,6 +60,7 @@ internal class GlassBridge(
 
             // Keep event handling and accessibility in UiUi. Batch only the dispatch boundary.
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                trace.touch(event)
                 if (event.historySize == 0 && event.pointerCount == 1)
                     return super.dispatchTouchEvent(event)
                 return loop.batchTouches { super.dispatchTouchEvent(event) }
@@ -133,7 +135,9 @@ internal class GlassBridge(
     private val back =
         object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() {
+                val now = System.nanoTime()
                 navigateBack()
+                trace.action("back", now, now, true)
             }
         }
     private val observer = SnapshotStateObserver { action ->
@@ -147,9 +151,11 @@ internal class GlassBridge(
         if (!closed && scheduled.compareAndSet(false, true)) main.post(apply)
     }
     private var drawPending = false
+    private var scheduledAt = 0L
     private val changed: (Any) -> Unit = {
         if (!drawPending && !closed) {
             drawPending = true
+            scheduledAt = System.nanoTime()
             host.postOnAnimation {
                 drawPending = false
                 if (!closed) render()
@@ -218,11 +224,16 @@ internal class GlassBridge(
     private fun render() {
         if (closed || !started || rendering) return
         rendering = true
+        val begin = System.nanoTime()
+        val queuedAt = scheduledAt
+        scheduledAt = 0L
         try {
             observer.observeReads(this, changed) {
                 val presenter = model.presenter
                 val current = presenter.render()
+                val modeled = System.nanoTime()
                 val rows = presenter.frame(current)
+                val encoded = System.nanoTime()
                 val systemDark =
                     (activity.resources.configuration.uiMode and
                         Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -257,16 +268,36 @@ internal class GlassBridge(
                     activity.window.setFlags(if (secure) flag else 0, flag)
                 systemBars()
                 val next = SceneFrame(surfaceId, rows, darkMode, fontScale, reduced, contrast)
-                if (next.matches(sent)) return@observeReads
+                val same = next.matches(sent)
+                val visit =
+                    trace.prepare(
+                        current,
+                        if (current.overlayVisible) "overlay"
+                        else presenter.flags(current).substringBefore(','),
+                        model.stack.size,
+                        model.tab,
+                        rows.size - 1,
+                        host.display?.refreshRate ?: 60f,
+                        queuedAt,
+                        begin,
+                        modeled,
+                        encoded,
+                        reduced,
+                        same,
+                    )
+                if (same) return@observeReads
                 if (Build.VERSION.SDK_INT >= 35 && sent?.reduced != reduced) {
                     host.requestedFrameRate =
                         if (reduced) View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
                         else View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
                 }
                 sent = next
+                val queued = System.nanoTime()
                 loop.submit {
+                    val startedAt = System.nanoTime()
                     update(it, rows, next.dark, fontScale, reduced, contrast)
                     renderSurface = surfaceId
+                    trace.applied(visit, queued, startedAt)
                 }
                 host.scheduleFrame()
                 accessibility.changed()
@@ -308,20 +339,47 @@ internal class GlassBridge(
 
     fun onEvent(key: String, value: String, x: Float, y: Float, w: Float, h: Float) {
         val original = page ?: return
+        val posted = System.nanoTime()
         main.post {
             if (
                 !started ||
                     closed ||
                     original.surfaceId != page?.surfaceId ||
                     original.title != page?.title
-            )
+            ) {
+                trace.action("stale", posted, System.nanoTime(), false)
                 return@post
+            }
             if (key == "back") editor.end()
-            dispatch(key, value, Rect(x.toInt(), y.toInt(), (x + w).toInt(), (y + h).toInt()))
+            dispatch(
+                key,
+                value,
+                Rect(x.toInt(), y.toInt(), (x + w).toInt(), (y + h).toInt()),
+                posted,
+            )
         }
     }
 
-    fun dispatch(key: String, value: String, bounds: Rect): Boolean {
+    fun dispatch(
+        key: String,
+        value: String,
+        bounds: Rect,
+        posted: Long = System.nanoTime(),
+    ): Boolean {
+        val begin = System.nanoTime()
+        val kind =
+            when (key) {
+                "tab" -> "tab"
+                "back" -> "back"
+                else -> if (page?.inputs?.containsKey(key) == true) "focus" else "action"
+            }
+        val accepted = handleEvent(key, value, bounds)
+        val targetTab = if (key == "tab") value.toIntOrNull()?.takeIf { it in 0..3 } else null
+        trace.action(kind, posted, begin, accepted, targetTab)
+        return accepted
+    }
+
+    private fun handleEvent(key: String, value: String, bounds: Rect): Boolean {
         if (closed || !started) return false
         val current = page ?: return false
         when (key) {
@@ -396,14 +454,29 @@ internal class GlassBridge(
         main.post { if (!closed) activity.rendererFailed() }
     }
 
-    override fun onTick(nativeHandle: Long, frameTimeSeconds: Double): Boolean {
+    override fun onTick(nativeHandle: Long, frameTimeSeconds: Double): Boolean =
+        drawFrame(nativeHandle, frameTimeSeconds, System.nanoTime())
+
+    fun drawFrame(nativeHandle: Long, frameTimeSeconds: Double, queued: Long): Boolean {
         val surfaceId = renderSurface
-        val ongoing = tick(nativeHandle, frameTimeSeconds)
+        val startedAt = System.nanoTime()
+        val ongoing = tick(nativeHandle, frameTimeSeconds, trace.nativeFrame)
+        val ticked = System.nanoTime()
         val id = focusedKey
         val geometry = if (id.isNotEmpty()) textRect(nativeHandle, id) else null
+        val geometryAt = System.nanoTime()
         val updateNodes =
             !ongoing || frameTimeSeconds - lastRead >= .2 && appAccessibility.isEnabled
         val targets = if (updateNodes) nodes(nativeHandle) else null
+        trace.frame(
+            queued,
+            startedAt,
+            ticked,
+            geometryAt,
+            targets?.size ?: -1,
+            frameTimeSeconds,
+            ongoing,
+        )
         if (updateNodes) lastRead = frameTimeSeconds
         if (geometry != null || targets != null)
             main.post {
@@ -486,7 +559,7 @@ internal class GlassBridge(
 
     private external fun textRect(handle: Long, key: String): IntArray
 
-    private external fun tick(handle: Long, seconds: Double): Boolean
+    private external fun tick(handle: Long, seconds: Double, metrics: LongArray?): Boolean
 
     private external fun environment(
         handle: Long,

@@ -549,6 +549,125 @@ class ReplacementTest {
         }
 
     @Test
+    fun batchReviewCommitsEligibleRowsAtomicallyAndKeepsExceptionsAcrossReloads() =
+        exercise { _, s, path ->
+            val link = LegacyLink("expenses", emptyMap(), "支出明细", Direction.EXPENSE)
+            val rows =
+                List(1969) { index ->
+                    val amount =
+                        when (index) {
+                            in 0 until 1959 -> "-1.23"
+                            1968 -> "2.345"
+                            else -> "0"
+                        }
+                    Legacy(
+                        "fixture-$index",
+                        "",
+                        amount,
+                        "日用",
+                        today(),
+                        source = link.source,
+                        edited = "v1",
+                    )
+                }
+            val preview = LegacyPreview(link, rows, emptyMap())
+            s.includeLegacy(preview, "synthetic")
+            val form = LegacyReviewForm(s)
+            assertEquals(listOf("可导入 1959", "待处理 10"), form.counts)
+            assertEquals("导入 1959 笔支出", form.button)
+            assertEquals(1959 * 123L, form.total)
+            assertEquals(1959, form.visible.size)
+            assertTrue(form.canCommit)
+            form.showIssues(true)
+            assertNull(form.selection)
+            assertEquals(10, form.visible.size)
+            form.showIssues(false)
+            val request = assertNotNull(form.selection)
+            suspend fun submit(selection: LegacyImport) {
+                form.commit(selection)
+                withTimeout(15000) { while (s.saving) delay(10) }
+            }
+            sql(
+                path,
+                "CREATE TRIGGER abort_import BEFORE INSERT ON records WHEN NEW.id = 'import:fixture-800' BEGIN SELECT RAISE(ABORT, 'test'); END",
+            )
+            submit(request)
+            assertTrue(s.current.entries.isEmpty())
+            assertTrue(s.store.load().entries.isEmpty())
+            assertEquals(1969, s.current.legacy.size)
+            sql(path, "DROP TRIGGER abort_import")
+            submit(request)
+            val saved = s.store.load()
+            assertEquals(1959, saved.entries.size)
+            assertEquals(1959 * 123L, saved.totals(saved.entries).expense)
+            assertEquals(10, saved.legacy.size)
+            assertEquals(9, saved.legacy.count { it.amount == "0" })
+            assertEquals(10, form.visible.size)
+            assertTrue(form.showingIssues)
+            assertNull(form.selection)
+            assertFails { request.apply(saved) }
+
+            val bad = form.visible.single { it.amount != "0" }
+            form.select(bad)
+            assertTrue(form.correctingAmount)
+            assertEquals("", form.amount)
+            for (value in listOf("0", "-4", "2.345")) {
+                form.amount = value
+                assertFalse(form.canCommit)
+            }
+            form.amount = "2.35"
+            submit(assertNotNull(form.selection))
+            assertEquals(9, form.visible.size)
+            assertNull(form.single)
+            assertEquals("", form.amount)
+            assertEquals(235L, s.current.entries.single { it.legacyPage == bad.page }.minor)
+            assertEquals(bad, s.store.load().documents[bad.id]?.effective)
+            s.refreshLegacy(link, preview.copy(rows = rows.map { it.copy(edited = "linked") }))
+            assertEquals(1960, s.current.entries.size)
+            assertEquals(9, s.store.load().legacy.size)
+            assertNull(form.selection)
+        }
+
+    @Test
+    fun filtersNeverMoveAmountsOrDirectionsBetweenSources() = exercise { _, s, _ ->
+        val link =
+            LegacyLink(
+                "out",
+                emptyMap(),
+                "支出",
+                Direction.EXPENSE,
+                listOf(LegacySource("in", emptyMap(), "收入", Direction.INCOME)),
+            )
+        val expense = Legacy("cost", "", "3.20", "餐饮", today(), source = "out")
+        val issue = Legacy("zero", "", "0", "日用", today(), source = "out")
+        val income = Legacy("pay", "", "9.99", "工资", null, source = "in")
+        s.includeLegacy(
+            LegacyPreview(link, listOf(expense, issue, income), emptyMap()),
+            "synthetic",
+        )
+        val form = LegacyReviewForm(s)
+        form.selectSource("out")
+        form.selectTag("餐饮")
+        assertEquals(listOf(expense), form.visible)
+        assertTrue(form.batch.issues.isEmpty())
+        form.selectDirection("支出")
+        form.selectSource("in")
+        assertEquals("", form.tag)
+        assertEquals(Direction.INCOME, form.direction)
+        assertEquals(listOf(income), form.visible)
+        form.select(income)
+        assertNull(form.selection)
+        form.date = today().toString()
+        form.commit(assertNotNull(form.selection))
+        withTimeout(8000) { while (s.saving) delay(10) }
+        assertEquals(Direction.INCOME, s.current.entries.single().direction)
+        assertEquals("out", form.source?.source)
+        assertEquals(Direction.EXPENSE, form.direction)
+        assertEquals(listOf(expense), form.batch.ready)
+        assertEquals(listOf(issue), form.batch.issues)
+    }
+
+    @Test
     fun oldEditsAndMissingPagesNeverChangeAlreadyReviewedEntries() = exercise { _, s, _ ->
         val link = LegacyLink("source", emptyMap())
         val first =

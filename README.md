@@ -16,6 +16,8 @@
 
 ## 2.2 的交互变化
 
+- **批量导入旧账**　2.2.4 会按所选账户的币种分开「可导入」和「待处理」。核对账户、方向和合计后，一次导入符合条件的流水。零金额、精度不符或缺日期的旧账可以稍后逐笔核实。
+- **定位玻璃切页卡顿**　Android 2.2.4 起可在 Logcat 过滤 `tag:NAGlass`。每次切页记录独立编号、排队、视图复用、原生渲染与慢帧。详见[Android Studio 切页诊断](docs/Android-玻璃切页诊断.md)。
 - **切换 Android 界面**　从 2.2.3 起，打开「设置」即可看到[液态玻璃开关](docs/screens/android-settings-glass.png)。关闭后立即切到 [Compose 流畅模式](docs/screens/android-settings-compose.png)，重新开启会使用 UiUi。选择保存在本机，不影响 Notion 连接和账本。可用[帧采样工具](docs/移动端验证.md#在-android-手机上复测)比较同一台手机上的滚动表现。
 - **快速记账**　首页保留 1.0 的操作顺序和默认分类。左右拖动已选的收入或支出，松开时才切换方向。输入金额时仍能直接提交。点击分类后，可在[当前行旁的菜单](docs/screens/android-menu.png)选择常用项，空间不足时改用可滚动的列表。
 - **看账**　左右箭头翻页，点「本月」或「今天」回到当前日期。结余下方分别列出收入和支出。点汇总标题旁的眼睛，切换浏览时的金额显示。
@@ -88,7 +90,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 | 用途 | 构建方法 | 安装效果 |
 | --- | --- | --- |
-| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.2.3-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.2.4-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
 | 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion Accounting Preview」，数据独立 |
 | 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
 

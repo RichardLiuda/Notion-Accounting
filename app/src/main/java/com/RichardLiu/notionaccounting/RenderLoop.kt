@@ -33,10 +33,12 @@ internal class RenderLoop(
     private var ticking = false
     private var dirty = false
     private var latest = 0.0
+    private var samples = 0
     private val sample =
         object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
                 if (!ticking || closed || surface == null) return
+                samples++
                 latest = frameTimeNanos * 1e-9
                 clock.postFrameCallback(this)
             }
@@ -44,9 +46,12 @@ internal class RenderLoop(
     private var attached = false
 
     fun start(create: () -> Long) {
+        val queued = System.nanoTime()
         queue.post {
             if (closed) return@post
+            val began = System.nanoTime()
             native = create()
+            scene.trace.surface(if (native == 0L) "createFailed" else "create", queued, began)
             if (native == 0L) scene.onSurfaceFailure()
         }
     }
@@ -61,6 +66,7 @@ internal class RenderLoop(
         surface = null
         clock.removeFrameCallback(sample)
         queue.post {
+            scene.trace.finish("closed")
             if (native != 0L) {
                 if (attached) scene.onDetachSurface(native)
                 destroy(native)
@@ -71,9 +77,12 @@ internal class RenderLoop(
 
     override fun onAttachSurface(handle: Long, value: Surface, w: Int, h: Int) {
         surface = value
+        val queued = System.nanoTime()
         submit {
             if (surface === value && value.isValid) {
+                val began = System.nanoTime()
                 scene.onAttachSurface(it, value, w, h)
+                scene.trace.surface("attach", queued, began)
                 attached = true
             }
         }
@@ -92,12 +101,16 @@ internal class RenderLoop(
         // SurfaceHolder requires us to finish using the window before the callback returns.
         // Any queued draws will now skip this surface.
         val stopped = CountDownLatch(1)
+        val queued = System.nanoTime()
         queue.post {
+            val began = System.nanoTime()
             try {
+                scene.trace.finish("detached")
                 if (attached && native != 0L) scene.onDetachSurface(native)
                 attached = false
             } finally {
                 stopped.countDown()
+                scene.trace.surface("detach", queued, began)
             }
         }
         stopped.await()
@@ -118,16 +131,22 @@ internal class RenderLoop(
         ticking = true
         dirty = false
         latest = seconds
+        samples = 0
         clock.postFrameCallback(sample)
+        val queued = System.nanoTime()
         queue.post {
             val further =
                 !closed &&
                     native != 0L &&
                     attached &&
                     surface?.isValid == true &&
-                    scene.onTick(native, seconds)
+                    scene.drawFrame(native, seconds, queued)
+            val nav = scene.trace.renderingId
+            val seq = scene.trace.sequenceInWindow
+            val posted = System.nanoTime()
             ui.post {
                 clock.removeFrameCallback(sample)
+                scene.trace.feedback(nav, seq, posted, samples, dirty)
                 ticking = false
                 if (!closed && surface != null && (dirty || further)) {
                     // A refresh already elapsed while the GPU was busy. Draw immediately
@@ -182,8 +201,12 @@ internal class RenderLoop(
         modifiers: Int,
         time: Double,
     ) {
+        // Never log coordinates or flood the queue with historical drag samples.
+        val queued = if (phase == 1) 0L else System.nanoTime()
         val send: (Long) -> Unit = {
+            val began = if (queued != 0L) System.nanoTime() else 0L
             scene.onPointerEvent(it, phase, id, kind, x, y, pressure, buttons, modifiers, time)
+            if (queued != 0L) scene.trace.pointer(phase, queued, began)
         }
         touches?.add(send) ?: submit(send)
     }

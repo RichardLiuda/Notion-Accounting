@@ -56,6 +56,7 @@ class GlassLedger {
     std::shared_ptr<uiui::ViewController> root();
     void update(Page page);
     bool reconcile();
+    bool hasPendingPage() const;
     std::vector<Node> nodes();
     std::optional<ipr::Rect> textRect(std::string_view key);
     void focus(const std::string &key);

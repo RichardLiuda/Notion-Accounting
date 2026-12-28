@@ -1,5 +1,6 @@
 package com.RichardLiu.notionaccounting
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
@@ -10,6 +11,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
@@ -71,8 +73,9 @@ class WindowFlowTest {
         return rect
     }
 
-    private fun tap(label: String) {
-        val bounds = await(label, true)
+    private fun tap(label: String) = tap(await(label, true))
+
+    private fun tap(bounds: Rect) {
         val down = SystemClock.uptimeMillis()
         for (phase in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
             val event =
@@ -161,6 +164,90 @@ class WindowFlowTest {
             checkRenderer(native)
             scenario.onActivity { assertEquals(!native, it.model.glassUnavailable) }
             if (native) noCaptureError()
+        }
+    }
+
+    @Test
+    fun reviewImportsReadyRowsThenOpensTheExceptionInTheSameSheet() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            val rows = syntheticReviewRows()
+            scenario.onActivity { activity ->
+                activity.model.session.save(
+                    close = false,
+                    after = {
+                        activity.model.open("legacyReview", "旧账核对", true)
+                    },
+                ) {
+                    it.edit(*rows.toTypedArray())
+                }
+            }
+            await("收支方向")
+            SystemClock.sleep(600)
+            tap("收支方向")
+            tap("支出")
+            tap("导入 1959 笔支出")
+            waitFor("only eligible expenses are posted") {
+                var ok = false
+                scenario.onActivity { activity ->
+                    val book = activity.model.session.current
+                    ok = book.legacy.size == 10 && book.totals(book.entries).expense == 235080L
+                }
+                ok
+            }
+            tap("待核金额")
+            await("核实金额")
+            tap("返回核对列表")
+            await("待核小数")
+            tap("待核金额")
+            // The Compose sheet can have a separate window. Measuring the activity's IME
+            // insets alone can mistake the old button position for a usable tap target.
+            val info = automation.serviceInfo
+            val flags = info.flags
+            try {
+                info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                automation.serviceInfo = info
+                tap("核实金额")
+                fun keyboardTop(): Int? {
+                    val ime =
+                        automation.windows.firstOrNull {
+                            it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                        } ?: return null
+                    val bounds = Rect()
+                    ime.getBoundsInScreen(bounds)
+                    return bounds.top.takeIf { !bounds.isEmpty && it > 0 }
+                }
+                waitFor("system keyboard for amount correction") { keyboardTop() != null }
+                runner.sendKeyDownUpSync(KeyEvent.KEYCODE_8)
+                var previous = Rect()
+                var previousTop = -1
+                waitFor("stable confirmation above the keyboard") {
+                    val top = keyboardTop() ?: return@waitFor false
+                    val confirm = Rect()
+                    find(automation.rootInActiveWindow, "确认这笔支出", true)?.getBoundsInScreen(confirm)
+                    val stable =
+                        !confirm.isEmpty &&
+                            confirm == previous &&
+                            top == previousTop &&
+                            confirm.bottom <= top
+                    previous = confirm
+                    previousTop = top
+                    stable
+                }
+                tap(previous)
+            } finally {
+                info.flags = flags
+                automation.serviceInfo = info
+            }
+            waitFor("only one exception is added") {
+                var ok = false
+                scenario.onActivity {
+                    val book = it.model.session.current
+                    ok = book.legacy.size == 9 && book.totals(book.entries).expense == 235880L
+                }
+                ok
+            }
+            await("待核小数")
         }
     }
 

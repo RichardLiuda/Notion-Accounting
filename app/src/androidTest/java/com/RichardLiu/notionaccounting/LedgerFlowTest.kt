@@ -18,6 +18,26 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
+/** The same offline fixture exercises the presenter and both physical window renderers. */
+internal fun syntheticReviewRows(): List<Legacy> {
+    val day = today()
+    return List(1969) { index ->
+        val raw =
+            when (index) {
+                in 0 until 1959 -> "-1.20"
+                1960 -> "1.234"
+                else -> "0"
+            }
+        val tag =
+            when (index) {
+                1959 -> "待核金额"
+                1960 -> "待核小数"
+                else -> listOf("餐饮", "交通", "日用", "零食")[index % 4]
+            }
+        Legacy("example-$index", "", raw, tag, day, source = "old")
+    }
+}
+
 /**
  * Exercise the same frame events as UiUi taps, picker selections and Android IME commits. The
  * actual native surface is covered by the separate on-device rendering checks. No production
@@ -374,6 +394,59 @@ class LedgerFlowTest {
         assertEquals(-72100L, result.balance(origin.id))
         assertEquals(10000L, result.balance(target.id))
         assertEquals(-100L, result.totals(result.entries).net)
+    }
+
+    @Test
+    fun glassTraceAllowsOnlyKnownScreenNamesAndOmitsArguments() {
+        assertEquals("quick", GlassTrace.screen("quick"))
+        assertEquals("entry", GlassTrace.screen("entry/$oldToken"))
+        assertEquals("reportTag", GlassTrace.screen("reportTag/secret-tag"))
+        assertEquals("connect", GlassTrace.screen("connect/legacy"))
+        assertEquals("other", GlassTrace.screen("report\n$oldToken"))
+        assertEquals("other", GlassTrace.screen(oldToken))
+    }
+
+    @Test
+    fun oldReviewSkipsInvalidRowsAndReturnsToTheRemainingIssue() {
+        val rows = syntheticReviewRows()
+        main { model.session.save(close = false) { it.edit(*rows.toTypedArray()) } }
+        settled()
+        main { model.open("legacyReview", "旧账核对", true) }
+        tap("收支方向")
+        tap("支出")
+        assertTrue(has("导入 1959 笔支出"))
+        assertTrue(has("餐饮"))
+        assertFalse(has("未命名"))
+        assertEquals(
+            "2,350.80 CNY",
+            main { presenter.render().rows.first { it[2] == "本次入账合计" }[3] },
+        )
+        event("", "segment", "1")
+        assertTrue(has("待处理 · 10 笔"))
+        assertFalse(has("导入 1959 笔支出"))
+        tap("待核金额")
+        tap("收支方向")
+        tap("收入")
+        field("核实金额", "3.25")
+        tap("返回核对列表")
+        event("", "segment", "0")
+        tap("导入 1959 笔支出")
+        assertEquals(1959, snapshot().entries.size)
+        assertEquals(10, snapshot().legacy.size)
+        assertTrue(has("待处理 · 10 笔"))
+        tap("待核金额")
+        assertEquals("", main { presenter.render().rows.first { it[2] == "核实金额" }[3] })
+        field("核实金额", "2.345")
+        assertTrue(
+            main { presenter.render().rows.single { it[0] == "sticky" }[7].contains("disabled") }
+        )
+        field("核实金额", "2.34")
+        tap("确认这笔支出")
+        assertTrue(has("待处理 · 9 笔"))
+        assertEquals(1960, snapshot().entries.size)
+        assertEquals(234L, snapshot().entries.single { it.minor != 120L }.minor)
+        assertEquals(9, snapshot().legacy.size)
+        assertEquals(0, secretWrites)
     }
 
     @Test

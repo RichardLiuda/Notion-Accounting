@@ -132,14 +132,20 @@ fun Book.importLegacy(
     pocket: Account,
     type: Direction,
     dateOverride: LocalDate? = null,
+    amountOverride: Long? = null,
 ): Book {
     require(type == Direction.EXPENSE || type == Direction.INCOME)
+    require(pocket in activeAccounts) { "账户已更新，请重新核对" }
+    require(rows.isNotEmpty() && rows.all { it.source == rows.first().source }) { "请一次核对一个明细库" }
+    require(rows.size == 1 || (dateOverride == null && amountOverride == null)) {
+        "请逐条补充金额或日期"
+    }
     val pending = legacy.associateBy { it.page }
     require(rows.distinctBy { it.page }.size == rows.size) { "选中的旧账中有重复页面" }
     val changes = rows.map { raw ->
         require(pending[raw.page] == raw) { "记录已更改或已核对，请刷新后重试" }
-        val amount = Money.parse(raw.amount.removePrefix("-"), pocket.currency)
-        require(amount != null && amount > 0) { "请核对原金额与账户币种" }
+        val amount = amountOverride ?: Money.parse(raw.amount.removePrefix("-"), pocket.currency)
+        require(amount != null && amount in 1..Money.MAX) { "请核对原金额与账户币种" }
         val date = dateOverride ?: requireNotNull(raw.day) { "请选择发生日期" }
         Entry(
             id = "import:${raw.page}",

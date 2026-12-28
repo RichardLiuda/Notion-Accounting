@@ -1,4 +1,5 @@
 #include "GlassLedger.h"
+#include "SceneMetrics.h"
 #include "Scene/GradientLayer.h"
 #include "Scene/LayerOutput.h"
 #include "ChoiceMenu.h"
@@ -91,8 +92,12 @@ struct Block {
     std::vector<Target> targets;
 
     void unmount() {
-        if (surface.outer)
+        if (surface.outer) {
+            if (auto *stats = SceneMetrics::current)
+                ++stats->unmounts;
+            SceneMetrics::Timer timing(&SceneMetrics::unmountUs);
             surface.outer->removeFromSuperview();
+        }
         targets.clear();
         surface = {};
     }
@@ -155,6 +160,9 @@ struct Block {
         const auto &first = rows.front();
         if (first.kind == "gap")
             return;
+        if (auto *stats = SceneMetrics::current)
+            ++stats->mounts;
+        SceneMetrics::Timer timing(&SceneMetrics::mountUs);
         // Like an inset grouped list, content stays opaque under the scrolling
         // navigation / action layer. A lens owns its own material exactly once.
         if (first.kind == "sticky" && !first.has("disabled")) {
@@ -432,6 +440,9 @@ class Body final : public View, public ScrollViewDelegate {
     }
 
     void layoutSubviews() override {
+        SceneMetrics::Timer timing(&SceneMetrics::layoutUs);
+        if (auto *stats = SceneMetrics::current)
+            ++stats->layouts;
         View::layoutSubviews();
         const auto b = bounds();
         if (b.size.width < 1 || b.size.height < 1)
@@ -538,6 +549,8 @@ class Body final : public View, public ScrollViewDelegate {
         const bool hasGlass = glassButton || (tabs_ && !tabs_->isHidden());
         const bool cache = hasGlass && !(pinned_ && pinned_->has("busy")) && contentHeight_ + 20 <= viewport_ &&
                            contentHeight_ + 20 <= viewport_ + scroll_->contentOffset().y;
+        if (auto *stats = SceneMetrics::current)
+            stats->backdrop = cache ? 1 : 0;
         const auto source = floating_->layer();
         const auto display = cachedControls_->layer();
         if (cache && floating_->backgroundColor() != style_.canvas())
@@ -596,10 +609,14 @@ class Body final : public View, public ScrollViewDelegate {
     }
 
     void plan(double w, double scrollWidth) {
+        SceneMetrics::Timer timing(&SceneMetrics::planUs);
         auto old = std::move(groups_);
         groups_.clear();
-        if (layoutWidth_ == 0 && fillTabs_ && tab_ > 0 && tab_ < 4)
+        if (layoutWidth_ == 0 && fillTabs_ && tab_ > 0 && tab_ < 4) {
             old = std::move(tabLayouts_[tab_]);
+            if (auto *stats = SceneMetrics::current)
+                stats->cachedGroups += static_cast<int>(old.size());
+        }
         double y = topPadding_;
         for (size_t i = 0; i < rows_.size();) {
             const auto &r = rows_[i];
@@ -625,9 +642,13 @@ class Body final : public View, public ScrollViewDelegate {
             }
             Block group;
             if (n < old.size() && old[n].frame.size.width == width && old[n].canReuse(batch, focus_)) {
+                if (auto *stats = SceneMetrics::current)
+                    stats->reused += static_cast<int>(batch.size());
                 group = std::move(old[n]);
                 group.refresh(batch, !style_.reduced);
             } else {
+                if (auto *stats = SceneMetrics::current)
+                    stats->measured += static_cast<int>(batch.size());
                 group.rows = std::move(batch);
                 for (const auto &item : group.rows) {
                     auto cell = measure(item, style_, width);
@@ -727,6 +748,7 @@ class Screen final : public ViewController {
     }
 
     void bind(const Page &page, bool root, bool close) {
+        SceneMetrics::Timer timing(&SceneMetrics::bindUs);
         if (page_ == page && root == root_ && close == close_)
             return;
         const auto previous = page_.header.key;
@@ -1037,6 +1059,10 @@ void GlassLedger::update(Page page) {
 
 bool GlassLedger::reconcile() {
     return state_->reconcile();
+}
+
+bool GlassLedger::hasPendingPage() const {
+    return state_->pending.has_value();
 }
 
 std::vector<Node> GlassLedger::nodes() {

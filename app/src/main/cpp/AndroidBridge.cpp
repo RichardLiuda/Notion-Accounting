@@ -1,4 +1,5 @@
 #include "GlassLedger.h"
+#include "SceneMetrics.h"
 #include "Platform/Android/Internal/AndroidGraphicsBridge.h"
 #include "UiUiAndroidHost.h"
 #include <algorithm>
@@ -384,11 +385,29 @@ JNIEXPORT void JNICALL BRIDGE(onDetachSurface)(JNIEnv *env, jobject, jlong handl
     });
 }
 
-JNIEXPORT jboolean JNICALL BRIDGE(tick)(JNIEnv *env, jobject, jlong handle, jdouble time) {
+JNIEXPORT jboolean JNICALL BRIDGE(tick)(JNIEnv *env, jobject, jlong handle, jdouble time, jlongArray metrics) {
     bool more = false;
     run(env, handle, [&](Session &s) {
+        if (!metrics) {
+            const bool pending = s.ledger->reconcile();
+            more = s.host->tick(time) || pending;
+            return;
+        }
+        SceneMetrics stats;
+        SceneMetrics::Scope capture(&stats);
+        const auto start = SceneMetrics::Clock::now();
         const bool pending = s.ledger->reconcile();
+        const auto hostStart = SceneMetrics::Clock::now();
         more = s.host->tick(time) || pending;
+        const auto hostUs = SceneMetrics::elapsed(hostStart);
+        const auto reconcileUs = std::chrono::duration_cast<std::chrono::microseconds>(hostStart - start).count();
+        // One reusable primitive array per Android window. See GlassTrace.nativeFrame.
+        const jlong values[] = {reconcileUs, hostUs, s.ledger->hasPendingPage(), pending,
+                                stats.layoutUs, stats.planUs, stats.layouts, stats.measured,
+                                stats.reused, stats.mounts, stats.unmounts, stats.cachedGroups, stats.backdrop,
+                                stats.bindUs, stats.mountUs, stats.unmountUs};
+        if (env->GetArrayLength(metrics) == static_cast<jsize>(std::size(values)))
+            env->SetLongArrayRegion(metrics, 0, std::size(values), values);
     });
     return more;
 }

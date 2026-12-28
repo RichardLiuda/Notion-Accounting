@@ -72,6 +72,7 @@ fun Editor(
     action: String = "保存",
     enabled: Boolean = true,
     commit: (() -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null,
     body: @Composable ColumnScope.() -> Unit,
 ) {
     val session = app
@@ -146,6 +147,7 @@ fun Editor(
                 content = body,
             )
         }
+        footer?.invoke()
         if (!LocalAndroid.current && WindowInsets.ime.getBottom(LocalDensity.current) > 0) {
             Row(
                 Modifier.fillMaxWidth().background(palette.paper).padding(horizontal = 12.dp),

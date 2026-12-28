@@ -216,6 +216,18 @@ class Book(val documents: Map<String, Document>) {
             require(old?.remote == null) { "这条记录有同步冲突，请先核对" }
             require(old == null || old.current.item::class == item::class) { "记录标识重复" }
             if (old?.effective == item) continue
+            // Linking an old summary can update last_edited_time without changing a single
+            // accounting field. Keep the reviewed revision and any local corrections intact.
+            if (item is Legacy) {
+                val prior = old?.effective as? Legacy
+                if (
+                    prior != null &&
+                        prior.copy(edited = item.edited) == item &&
+                        (next["import:${item.page}"]?.effective as? Entry)?.legacyRevision ==
+                            prior.edited
+                )
+                    continue
+            }
             if (
                 item is Account &&
                     old?.effective is Account &&

@@ -1,0 +1,244 @@
+package accounting.ui
+
+import accounting.model.*
+import accounting.sync.LegacySource
+import androidx.compose.runtime.*
+import kotlinx.datetime.LocalDate
+
+/** One shared selection for the native Android sheet and Compose. No persisted form or secrets. */
+@Stable
+class LegacyReviewForm(private val session: LedgerSession) {
+    private val book
+        get() = session.current
+
+    val sources by derivedStateOf { session.legacySources }
+    private var chosen by mutableStateOf(sources.firstOrNull()?.source)
+    val source: LegacySource?
+        get() = sources.find { it.source == chosen } ?: sources.firstOrNull()
+
+    private var accountId by mutableStateOf(book.activeAccounts.first().id)
+    val account
+        get() = book.activeAccounts.find { it.id == accountId } ?: book.activeAccounts.first()
+
+    private var customDirection by mutableStateOf<Direction?>(null)
+    // A single exceptional income must never change the direction of the remaining batch.
+    private var singleDirection by mutableStateOf<Direction?>(null)
+    val direction
+        get() = singleDirection?.takeIf { single != null } ?: customDirection ?: source?.suggested
+
+    var tag by mutableStateOf("")
+        private set
+
+    var month by mutableStateOf("")
+        private set
+
+    private var issuesOnly by mutableStateOf(false)
+    private var detail by mutableStateOf<Legacy?>(null)
+    var amount by mutableStateOf("")
+    var date by mutableStateOf("")
+
+    private val pending by derivedStateOf {
+        val key = source?.source
+        book.legacy.filter { it.source == key }
+    }
+    val tags by derivedStateOf { pending.map { it.tag }.filter { it.isNotEmpty() }.distinct() }
+    val months by derivedStateOf {
+        pending.mapNotNull { it.day?.toString()?.take(7) }.distinct().sortedDescending()
+    }
+    val batch by derivedStateOf {
+        val category = tag
+        val period = month
+        LegacyReviewBatch(
+            pending.filter {
+                (category.isEmpty() || it.tag == category) &&
+                    (period.isEmpty() || it.day?.toString()?.take(7) == period)
+            },
+            account.currency,
+        )
+    }
+    val showingIssues
+        get() = batch.ready.isEmpty() || (issuesOnly && batch.issues.isNotEmpty())
+
+    val visible
+        get() = if (showingIssues) batch.issues else batch.ready
+
+    val single
+        get() = detail?.takeIf { it in visible }
+
+    val selectionChanged
+        get() = detail != null && single == null
+
+    val correctingAmount
+        get() = single?.amountProblem(account.currency) != null
+
+    val counts
+        get() = listOf("可导入 ${batch.ready.size}", "待处理 ${batch.issues.size}")
+
+    val reasonSummary by derivedStateOf {
+        batch.issues
+            .groupingBy { it.problems(account.currency) }
+            .eachCount()
+            .entries
+            .joinToString("，") { "${it.value} 笔${it.key}" }
+    }
+    val priceHint
+        get() = "${account.currency} · 最多 ${Money.digits(account.currency)} 位小数"
+
+    val correctionHint
+        get() =
+            when {
+                correctingAmount && amount.isNotBlank() && (editedMinor ?: 0L) <= 0L ->
+                    "请输入大于零的金额，$priceHint"
+                correctingAmount -> "请按实际金额填写。核实结果只记入新账本。"
+                else -> "按原金额的绝对值记入新账本，旧库保持原样。"
+            }
+
+    val displayedDate
+        get() = date.ifBlank { single?.day?.toString().orEmpty() }
+
+    fun price(row: Legacy) = if (session.mask) "••••" else row.amount.ifBlank { "无金额" }
+
+    fun subtitle(row: Legacy): String =
+        listOfNotNull(
+                row.day?.toString(),
+                row.tag.takeIf { it.isNotBlank() && it != row.caption },
+                row.problems(account.currency).ifBlank { null },
+            )
+            .joinToString(" · ")
+
+    fun selectSource(id: String) {
+        if (id == source?.source) return
+        chosen = id
+        customDirection = null
+        tag = ""
+        month = ""
+        showIssues(false)
+    }
+
+    fun selectAccount(id: String) {
+        if (id == account.id) return
+        accountId = id
+        showIssues(false)
+    }
+
+    fun selectDirection(label: String) {
+        val value = listOf(Direction.INCOME, Direction.EXPENSE).first { it.label == label }
+        if (single == null) customDirection = value else singleDirection = value
+    }
+
+    fun selectTag(value: String) {
+        tag = value
+        showIssues(false)
+    }
+
+    fun selectMonth(value: String) {
+        month = value
+        showIssues(false)
+    }
+
+    fun showIssues(value: Boolean) {
+        issuesOnly = value
+        select(null)
+    }
+
+    fun select(row: Legacy?) {
+        detail = row
+        singleDirection = null
+        date = ""
+        amount = ""
+    }
+
+    private val editedDay
+        get() = date.takeIf { it.isNotBlank() }?.let { LocalDate.parse(it) }
+
+    private val editedMinor
+        get() = if (correctingAmount) Money.parse(amount, account.currency) else null
+
+    val total: Long?
+        get() =
+            when {
+                single != null ->
+                    if (correctingAmount) editedMinor
+                    else
+                        Money.parse(
+                            requireNotNull(single).amount.removePrefix("-"),
+                            account.currency,
+                        )
+                showingIssues -> null
+                else -> batch.total
+            }
+
+    val totalText: String
+        get() =
+            when {
+                session.mask -> "••••"
+                total != null ->
+                    "${Money.text(requireNotNull(total), account.currency)} ${account.currency}"
+                single != null -> "请核对金额"
+                else -> "请缩小核对范围"
+            }
+
+    val selection by derivedStateOf {
+        val currency = account.currency
+        val dir = direction ?: return@derivedStateOf null
+        val row = single
+        if (row != null) {
+            val adjusted =
+                row.copy(
+                    day = editedDay ?: row.day,
+                    amount = if (correctingAmount) amount else row.amount,
+                )
+            if (
+                adjusted.problems(currency).isNotEmpty() ||
+                    (correctingAmount && (editedMinor ?: 0L) <= 0L)
+            )
+                return@derivedStateOf null
+            LegacyImport(book, listOf(row), account, dir, editedDay, editedMinor)
+        } else {
+            if (showingIssues || batch.total == null || selectionChanged) return@derivedStateOf null
+            LegacyImport(book, batch.ready, account, dir)
+        }
+    }
+
+    val canCommit
+        get() = !session.saving && !session.busy && selection != null
+
+    val button
+        get() =
+            when {
+                session.saving -> "正在入账…"
+                direction == null -> "请选择收支方向"
+                single != null -> "确认这笔${direction?.label}"
+                else -> "导入 ${batch.ready.size} 笔${direction?.label}"
+            }
+
+    fun commit(request: LegacyImport) {
+        if (session.busy || session.saving) return
+        val count = request.rows.size
+        session.save(
+            close = false,
+            success = "已导入 $count 笔${request.direction.label}",
+            after = {
+                val remaining = book.legacy
+                if (remaining.isEmpty()) {
+                    session.host.close()
+                } else {
+                    val oldSource = request.rows.first().source
+                    if (remaining.none { it.source == oldSource }) {
+                        chosen = sources.firstOrNull()?.source
+                        customDirection = null
+                        tag = ""
+                        month = ""
+                    } else if (batch.issues.isEmpty() && batch.ready.isEmpty()) {
+                        tag = ""
+                        month = ""
+                    }
+                    showIssues(
+                        remaining.any { it.source == oldSource } && batch.issues.isNotEmpty()
+                    )
+                }
+            },
+            change = request::apply,
+        )
+    }
+}
