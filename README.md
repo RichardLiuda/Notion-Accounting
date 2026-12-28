@@ -1,20 +1,20 @@
-# Notion 记账 · Notion Accounting 2.0
+# Notion Accounting 2.1
 
-在 iPhone 和 Android 手机上离线记账，按实际到账日记录工资，用自己的 Notion 同步。打开应用即可记第一笔，无需注册，也可以先试用独立的示例账本。
+在 iPhone 和 Android 手机上离线记账，按实际到账日记录工资，用自己的 Notion 同步。打开应用就是「添加交易」。默认支出、吃饭，填金额后点「记一笔支出」即可。
 
-| iPhone · 流水 | iPhone · 周期收入 | Android · 换汇后结余 | Android · 深色模式 |
+| Android · 快速记账 | Android · 记录 | Android · 深色模式 | iPhone · 快速记账 |
 | --- | --- | --- | --- |
-| ![示例流水和待确认工资](docs/screens/ios-ledger.png) | ![每月工资的待到账计划](docs/screens/ios-plans.png) | ![确认收入与跨币种转账后的结余](docs/screens/android-ledger.png) | ![深色模式的账户余额](docs/screens/android-dark.png) |
+| ![UiUi 添加交易](docs/screens/android-quick.png) | ![核对收支与结余](docs/screens/android-ledger.png) | ![夜间使用的玻璃界面](docs/screens/android-dark.png) | ![iPhone 快速添加](docs/screens/ios-quick.png) |
 
 截图取自模拟器，使用虚构账目。当前交付范围为 iPhone 和 Android 手机，桌面端暂缓。
 
 ## 开始记账
 
-1. 打开「流水」，点右上角 **＋**。选择支出、收入或转账，填写金额和账户。保存成功后，即使没有网络也能看到余额和统计。
+1. 在「添加」选择支出或收入、输入金额，可改分类、补备注或切换账户。保存成功后回到默认支出状态，适合连续输入。需指定日期、汇率、外币原价或待到账时，打开「详细记账」。在 Android 的 UiUi 界面可点右上角的铅笔图标进入。已填的内容会带入编辑器，已有草稿时优先打开草稿。
 2. 默认本位币为 CNY，初始账户为现金。可在「设置 → 账本设置」调整币种、账本时区和每周起始日。已有历史流水时，更换本位币会先展示重算结果，再另存独立账本。
-3. 在「账户 → 添加账户」设置名称、币种、期初余额和起算日。同一张卡持有多种外币时，按币种分别建同名账户。起算日前的流水保留在报表里，余额从起算日开始计算。
-4. 在「计划 → 添加周期收入」设置名称、金额、收款账户、频率和起止日。可以每周、每两周、每月、每月末或每年发薪。31 日遇到短月按月末计算，下个月回到原定日期。
-5. 在「统计」切换日、周、月、年或自选期间。点趋势或日历查看明细。误删可到「设置 → 最近删除」恢复。
+3. 在「设置 → 账户 → 添加账户」设置名称、币种、期初余额和起算日。同一张卡持有多种外币时，按币种分别建同名账户。起算日前的流水保留在报表里，余额从起算日开始计算。
+4. 在「设置 → 计划 → 添加周期收入」设置名称、金额、收款账户、频率和起止日。可以每周、每两周、每月、每月末或每年发薪。31 日遇到短月按月末计算，下个月回到原定日期。
+5. 在「统计」切换日、周、月、年或自选期间。按日期或分类查看明细。误删可到「设置 → 最近删除」恢复。
 
 「体验示例账本」内的记账改动只在此次体验中有效。退出后回到自己的账本。
 
@@ -23,7 +23,7 @@
 - 单笔收入可以先标为「待到账」。周期计划会生成待办，到期提醒不会自动增加余额。未允许通知时，仍能在「计划」中核对。
 - 确认时填写实收日期、金额、账户和汇率。跨月到账计入实际收款月份。可以分次领取、延期、跳过本期或结清差额。
 - 如果已手工记过，选择「关联已有流水」。解除关联保留原流水，撤销实收会改变余额。关联退款在退款日冲减对应支出。
-- 点击首页的眼睛图标可隐藏浏览时的金额。编辑时会显示原始金额。
+- 在「设置 → 隐藏金额」可遮住浏览时的金额。编辑时会显示原始金额。
 
 ### 换汇后如何对账
 
@@ -42,17 +42,17 @@
 ## 连接 Notion 或换机
 
 - **新建账本**　进入「设置 → Notion 同步 → 创建新账本模板」，授权一个空白父页面，应用会在其中创建数据库和视图。
-- **第二台手机**　选择「连接已有模板」，粘贴第一台手机显示的数据库 ID。先核对两边的账本预览，加入另一账本会替换本地内容。
-- **延续旧版**　选择「只读接入旧库」。旧版缺少可靠的收支方向，需确认账户、币种、日期和类型后才计入余额。应用保留原交易库及周、月总结，不向旧库回写。
+- **第二台手机**　选择「连接已有模板」，粘贴第一台手机复制的数据库 ID。先核对两边的账本预览，加入另一账本会替换本地内容。
+- **延续旧版**　在「设置 → Notion 同步 → 只读接入旧库」检查本机配置。可粘贴总览页或明细库链接，也可用个人令牌查找授权库。分别核对支出和收入来源的日期、方向、账户和币种后才入账。新流水只写新版模板，原库及周、月总结保持不变。
 - **本地换机**　在原设备「设置 → 导出账本」，将文件转到新设备，再用「从文件恢复」预览并确认。JSON 文件含明文账目，不含连接令牌。请妥善保存，换机后需重新配置同步。
 
 完整步骤见 [Notion 接入与旧账迁移](docs/Notion-接入与迁移.md)。当前已用模拟接口验证同步，尚未在真实 Notion 工作区完成联调。建议先用空白测试页核对，再连接个人账本。
 
 ## 从源码运行
 
-共享层使用 Kotlin Multiplatform、Compose Multiplatform、Room / SQLite 和 Ktor。iOS 由 SwiftUI 管理导航栈、标签栏和系统面板。Android 使用 Compose、系统返回和系统文件选择器。最低版本为 **iOS 16** 和 **Android 8.0（API 26）**。
+共享层使用 Kotlin Multiplatform、Compose Multiplatform、Room / SQLite 和 Ktor。iOS 由 SwiftUI 管理导航栈、标签栏和系统面板。Android 默认用 [UiUi](https://github.com/ktiays/UiUi) 的 C++ 控件、导航与液态玻璃效果，通过 [IPR](https://github.com/ktiays/IPR) 的 Vulkan 后端渲染。系统键盘和无障碍服务与该视图树共用命中区域。无法初始化 Vulkan 的设备才会加载兼容界面，使用同一个本机账本和同步逻辑。最低版本为 **iOS 16** 和 **Android 8.0（API 26）**。
 
-开发环境使用 Gradle Wrapper、JDK 22、Android SDK Platform 37.2 和 Build Tools 37.0.0。Gradle 可通过 `ANDROID_HOME` 或未跟踪的 `local.properties` 中的 `sdk.dir` 找到 SDK。构建时无需 Notion 令牌。
+开发环境使用 Gradle Wrapper、JDK 22、Android SDK Platform 37.2、Build Tools 37.0.0、NDK 29.0.14206865 和 CMake 3.22.1。首次构建需要 Python 3 和 curl，[依赖脚本](tools/fetch-uiui.py) 会校验固定版本的 UiUi 和 IPR 源码，缓存在未跟踪的 `.native-deps` 目录中。Gradle 可通过 `ANDROID_HOME` 或未跟踪的 `local.properties` 中的 `sdk.dir` 找到 SDK。构建时无需 Notion 令牌。
 
 ### Android
 
@@ -60,7 +60,7 @@
 ./gradlew :shared:jvmTest :app:assembleDebug :app:lintDebug
 ```
 
-调试包位于 `app/build/outputs/apk/debug/app-debug.apk`。可在 Android Studio 运行 `app`，或指定测试设备安装。
+开发包使用独立的 `.dev` 后缀。调试包位于 `app/build/outputs/apk/debug/app-debug.apk`。可在 Android Studio 运行 `app`，或指定测试设备安装。
 
 ```sh
 adb devices
@@ -68,12 +68,14 @@ export ANDROID_SERIAL='填写测试设备序列号'
 adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
+开发时可加 `-PledgerAbis=arm64-v8a` 只编译目标架构。原生窗口测试和渲染说明见 [移动端验证](docs/移动端验证.md)。
+
 **手机上已有 v1.0 时请保留原应用和数据。** 从其他电脑编译的同包名调试版通常无法覆盖安装。请按需要选择下表的构建方式。
 
 | 用途 | 构建方法 | 安装效果 |
 | --- | --- | --- |
-| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.0.0-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
-| 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion 记账 2.0」，数据独立 |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.1.0-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion Accounting Preview」，数据独立 |
 | 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
 
 [原地升级说明](docs/Notion-接入与迁移.md#android-v1-update)包含旧密钥定位、证书匹配检查及升级后如何接续旧账。
@@ -98,9 +100,10 @@ xcodebuild -project iosApp/NotionAccounting.xcodeproj -scheme NotionAccounting \
 | [共享业务](shared/src/commonMain/kotlin/accounting/model) | 金额精度、账户、周期、退款、收支和估值 |
 | [本地存储](shared/src/commonMain/kotlin/accounting/storage) · [同步](shared/src/commonMain/kotlin/accounting/sync) | 事务、备份、Notion 字段映射、分页、冲突与汇率 |
 | [共享页面](shared/src/commonMain/kotlin/accounting/ui) | 流水、账户、计划、统计、设置和编辑器 |
+| [UiUi 渲染](app/src/main/cpp) | 导航、滚动、输入位置、玻璃层、图表与控件 |
 | [Android](app/src/main) · [iOS](iosApp/NotionAccounting) | 导航、文件、提醒、系统凭据 |
 | [共享测试](shared/src/commonTest) · [SQLite 测试](shared/src/jvmTest) · [Android 测试](app/src/androidTest) · [iPhone 测试](iosApp/NotionAccountingUITests) | 核心规则、故障恢复与设备交互 |
 
-[图标生成脚本](tools/GenerateIcons.swift) 可在 macOS 上用 `xcrun swift tools/GenerateIcons.swift` 重新生成两端的商店图标。
+Android 沿用 1.0 原始图标和启动资源。在 macOS 上执行 `xcrun swift tools/GenerateIcons.swift`，可从这些素材[生成 iPhone 应用图标](tools/GenerateIcons.swift)。
 
 [移动端验证记录](docs/移动端验证.md) 列出了可复现步骤和发布前仍需完成的工作。[重构方案](docs/Notion-Accounting-重构方案.md) 保留立项时的源码分析和设计依据，以当前实现与验证记录为准。

@@ -2,7 +2,7 @@
 
 2026 年 12 月 27 日　｜　移动端规划稿　｜　[旧版源码基线 · cfd84b5](https://github.com/RichardLiuda/Notion-Accounting/tree/cfd84b5ee1c5aa1d95a9a23efef5e88ffeb34513)
 
-> 本文保留规划阶段的历史记录。移动端已进入实施阶段，当前功能、接入方式和实测范围见[使用说明](../README.md)与[验证记录](移动端验证.md)。
+> 本文保留规划阶段的历史记录。2.1 已把首页改回 1.0 快速记账，Android 默认使用 UiUi。仅在 Vulkan 窗口无法启动时使用 Compose 兼容界面。当前功能、接入方式和实测范围见[使用说明](../README.md)与[验证记录](移动端验证.md)。
 
 **首版让用户在手机上快速记账、确认收入和核对多币种余额。** 两端采用 Apple 风格的页面层级和操作方式。iOS 使用 SwiftUI 原生导航，Android 用 Compose 实现相同的信息结构并保留系统返回行为。Kotlin Multiplatform 共享记账规则与同步逻辑，Compose Multiplatform 复用页面内容。
 
