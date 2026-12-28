@@ -95,34 +95,52 @@ open class MainActivity : ComponentActivity() {
                 .setPrimaryClip(android.content.ClipData.newPlainText(label, text))
             model.session.notifyUser("已复制" + label)
         }
-        glass = GlassBridge(this, model)
-        setContentView(glass.container)
-        glass.start()
+        model.rendererChange = {
+            // Leave the current input callback before detaching its view hierarchy.
+            window.decorView.post {
+                if (!isDestroyed && !isFinishing && model.useGlass != (glass != null)) {
+                    showRenderer()
+                }
+            }
+        }
+        showRenderer()
     }
 
-    private lateinit var glass: GlassBridge
+    private var glass: GlassBridge? = null
 
-    private var compatibility = false
+    private fun showRenderer() {
+        glass?.close()
+        glass = null
+        // Keep the same Activity, model, navigation stack and drafts. Compose starts
+        // without loading the UiUi native library when chosen in settings.
+        if (model.useGlass) {
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+            val bridge = GlassBridge(this, model)
+            glass = bridge
+            setContentView(bridge.container)
+            bridge.start()
+        } else {
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            showCompatibility(model)
+        }
+    }
 
     fun rendererFailed() {
-        if (isFinishing || isDestroyed) return
-        if (compatibility) return
-        compatibility = true
-        glass.close()
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        showCompatibility(model)
+        if (isFinishing || isDestroyed || glass == null) return
+        model.glassFailed()
+        showRenderer()
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (::glass.isInitialized) glass.trimMemory()
+        glass?.trimMemory()
     }
 
     override fun onResume() {
         super.onResume()
         // Returning from the local picker must not trigger foreground synchronization.
         if (model.modal?.route != "connect/legacy") model.session.foreground()
-        if (::glass.isInitialized) glass.resume()
+        glass?.resume()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -136,7 +154,9 @@ open class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (::glass.isInitialized && !compatibility) glass.close()
+        model.rendererChange = null
+        glass?.close()
+        glass = null
         model.v1Documents.launchPicker = null
         model.copyText = null
         model.saveRequest = null

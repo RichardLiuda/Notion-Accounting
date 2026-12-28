@@ -2,6 +2,7 @@
 #include "GlassLedger.h"
 #include "Path/PathValidity.h"
 #include "Rendering/SceneSnapshot.h"
+#include "Scene/LayerOutput.h"
 #include "UiUi/Application/WindowScene.h"
 #include "UiUi/Controllers/NavigationController/NavigationController.h"
 #include "UiUi/Controllers/Transition/TransitionContext.h"
@@ -13,6 +14,7 @@
 #include "UiUi/Views/LiquidLens/LiquidLensView.h"
 #include "UiUi/Views/ScrollView/ScrollView.h"
 #include "UiUi/Views/SegmentedControl/SegmentedControl.h"
+#include "UiUi/Views/Switch/Switch.h"
 #include "UiUi/Views/VisualEffectView/VisualEffectView.h"
 #include <algorithm>
 #include <iostream>
@@ -98,7 +100,7 @@ struct Scene {
 
     // Check IPR's real dependency graph. Layout alone can be correct even
     // when a tint reads from the same surface that captures its source.
-    void validateComposition() {
+    void validateComposition(const std::shared_ptr<ipr::LayerOutput> &output = {}, bool reuse = false) {
         using namespace ipr::rendering;
         SceneSnapshot frame;
         frame.beginFrame();
@@ -108,8 +110,17 @@ struct Scene {
                 return layer->content() ? ProjectionBounds{ProjectionBoundsKind::Finite, layer->bounds()}
                                         : ProjectionBounds{};
             },
-            [](const auto &, const auto &) {}, 2.625);
-        frame.updateComposition();
+            [](const auto &, const auto &) {}, scene->traitCollection().displayScale);
+        // Apply Vulkan's normal visibility policy to the initial capture,
+        // a cache hit, and the first frame invalidated by a real interaction.
+        if (reuse)
+            frame.needsOutputUpdate = [&](const auto &item) { return item != output; };
+        frame.updateComposition(output ? 0 : -1);
+        if (output) {
+            const auto node = frame.nodeID(output->sourceLayer());
+            require(node != noNode && frame.composition().nodes[node].live == !reuse,
+                    "unexpected IPR routing for floating controls");
+        }
         for (NodeID id = 0; id < frame.nodes().size(); ++id)
             require(!frame.failed(id), "IPR rejected a layer dependency");
     }
@@ -290,6 +301,147 @@ void actionMotion(Scene &s) {
     s.show(page);
     require(!buttonFlex(), "opaque high contrast button must remain stable");
     s.tap("save");
+}
+
+void localBackdrops(Scene &s) {
+    auto page = quick();
+    s.show(page);
+    const auto nav = std::dynamic_pointer_cast<NavigationController>(s.ledger.root());
+    const auto body = nav->topViewController()->view();
+    auto container = [&](const Node &node) {
+        const auto &r = node.bounds;
+        auto view = s.window->hitTest({r.origin.x + r.size.width / 2, r.origin.y + r.size.height / 2});
+        while (view && view->superview() != body)
+            view = view->superview();
+        require(view != nullptr, "control detached from page");
+        return view;
+    };
+    const auto dock = container(s.node("save"));
+    require(dock == container(s.node("tab", "1")), "floating controls use separate targets");
+    require(dock->layer()->isolatesCompositing() && dock->bounds().size.height < 200,
+            "short page should capture glass in a bounded target");
+    require(dock->backgroundColor().components(dock->traitCollection()).alpha > .99,
+            "isolated glass has no canvas");
+    require(!dock->hitTest({1, 1}), "empty margin swallowed a scroll gesture");
+    const auto scroll = std::dynamic_pointer_cast<ScrollView>(container(s.node("amount")));
+    require(scroll && scroll->topEdgeEffect().isHidden(), "extra blur below the navigation bar");
+    std::shared_ptr<ipr::LayerOutput> cached;
+    for (const auto &child : dock->allSubviews()) {
+        auto image = std::dynamic_pointer_cast<ipr::LayerOutputContent>(child->layer()->content());
+        if (image && image->output()->sourceLayer() == dock->layer())
+            cached = image->output();
+    }
+    require(!dock->isHidden() && cached && cached->updateMode() == ipr::LayerOutputUpdateMode::Manual &&
+                !dock->layer()->compositesInParent(),
+            "flat backdrop had no reusable output or drew twice");
+    s.validateComposition(cached);
+    const auto revision = cached->updateRevision();
+    s.tap("direction", "1", true);
+    require(cached->updateRevision() == revision, "unrelated gesture invalidated the resting controls");
+    s.validateComposition(cached, true);
+    s.tap("save", {}, true);
+    require(cached->updateRevision() > revision, "button contact left a frozen output");
+    s.validateComposition(cached);
+    auto traits = s.scene->traitCollection();
+    const auto previousScale = traits.displayScale;
+    const auto beforeScaleChange = cached->updateRevision();
+    traits.displayScale = 2;
+    s.scene->setTraitCollection(traits);
+    s.advance();
+    require(cached->updateRevision() > beforeScaleChange, "render scale reused a stale output");
+    traits.displayScale = previousScale;
+    s.scene->setTraitCollection(traits);
+    s.advance();
+
+    std::weak_ptr<ipr::LayerOutput> prior = cached;
+    cached.reset();
+    auto longPage = page;
+    for (int i = 0; i < 22; ++i)
+        longPage.rows.push_back({"line", "extra" + std::to_string(i), "待核对", "10.00"});
+    s.show(longPage);
+    require(prior.expired(), "scrolling page retained a stale output");
+    require(!dock->layer()->isolatesCompositing() && dock->layer()->compositesInParent() &&
+                dock->backgroundColor().components(dock->traitCollection()).alpha == 0,
+            "a scrolling page must retain live refraction");
+    require(s.ledger.scroll(true), "extended quick page did not scroll");
+    s.advance(96);
+    require(!dock->layer()->isolatesCompositing(), "scrolling replaced the live backdrop");
+    s.tap("save");
+    s.show(page);
+    require(dock->layer()->isolatesCompositing(), "short page did not recover local capture");
+    page.dark = true;
+    s.show(page);
+    require(dock->backgroundColor().components(dock->traitCollection()).red == 0,
+            "glass retained the old canvas after theme change");
+    page.scale = 2.4;
+    s.show(page);
+    s.ledger.focus("note");
+    s.scene->setSafeAreaInsets({24, 0, 410, 0});
+    s.advance(60);
+    require(!dock->layer()->isolatesCompositing() && s.ledger.textRect("note").has_value(),
+            "large text or IME failed to restore a live backdrop and visible field");
+    s.ledger.focus({});
+    s.scene->setSafeAreaInsets({24, 0, 48, 0});
+    s.show(quick());
+}
+
+void settingsSwitch(Scene &s) {
+    Page settings{{"page", "settings", "设置", "3", "", "", "", "root", "", {"0", "0"}},
+                  {{"toggle", "glass", "液态玻璃", "1", "关闭后使用 Compose 流畅模式", "", "", "tap"}}};
+    s.show(settings);
+    s.tap("glass", {}, true);
+    const auto row = s.node("glass").bounds;
+    // Right-hand knob on UiUi's 63pt switch, 16pt from the row's trailing edge.
+    const ipr::Point knob{row.origin.x + row.size.width - 37, row.origin.y + row.size.height / 2};
+    auto hit = s.window->hitTest(knob);
+    while (hit && !std::dynamic_pointer_cast<Switch>(hit))
+        hit = hit->superview();
+    require(hit != nullptr, "the settings row intercepted the switch knob");
+    s.events.clear();
+    s.sample(PointerPhase::Began, knob);
+    s.advance(4); // Six 60 Hz samples total. UiUi requires at least 10ms for a finger press.
+    s.sample(PointerPhase::Ended, knob);
+    s.advance(60);
+    require(s.events.size() == 1 && s.events.front().key == "glass" && s.events.front().value == "0",
+            "native switch did not change exactly once");
+    settings.rows[0].value = "0";
+    s.show(settings);
+    const auto touch = [&](PointerPhase phase) {
+        PointerEvent input{1, phase, knob, s.time};
+        input.kind = PointerKind::Touch;
+        s.scene->sendEvent(s.touch.frame(input));
+    };
+    s.events.clear();
+    touch(PointerPhase::Began);
+    touch(PointerPhase::Cancelled);
+    s.advance(30);
+    require(s.events.empty(), "cancelled switch contact changed settings");
+    // Android may deliver both events before the next frame or press deadline.
+    touch(PointerPhase::Began);
+    touch(PointerPhase::Ended);
+    s.advance(60);
+    require(s.events.size() == 1 && s.events.front().key == "glass" && s.events.front().value == "1",
+            "missed a short tap on the switch knob");
+    settings.rows[0].value = "1";
+    s.show(settings);
+    s.events.clear();
+    s.sample(PointerPhase::Began, knob);
+    s.sample(PointerPhase::Moved, {knob.x - 8, knob.y});
+    s.sample(PointerPhase::Moved, {knob.x - 37, knob.y});
+    s.sample(PointerPhase::Ended, {knob.x - 37, knob.y});
+    s.advance(60);
+    require(s.events.size() == 1 && s.events.front().key == "glass" && s.events.front().value == "0",
+            "switch drag was lost or also fired a tap");
+    settings.rows[0].value = "0";
+    s.show(settings);
+    s.tap("glass");
+    settings.rows[0].flags = "disabled";
+    s.show(settings);
+    s.events.clear();
+    touch(PointerPhase::Began);
+    touch(PointerPhase::Ended);
+    s.advance(30);
+    require(s.events.empty(), "a disabled switch accepted a short tap");
 }
 
 void checkSheetHeader(Scene &s, const std::string &first, const std::string &value = {}) {
@@ -550,7 +702,7 @@ void periods(Scene &s) {
 }
 
 void longList(Scene &s) {
-    Page list{{"page", "book", "记录", "2", "", "", "", "root", "", {"0", "0"}}, {}};
+    Page list{{"page", "book", "记录", "2", "", "", "", "root", "", {"0", "0", "", "scope1"}}, {}};
     list.reduceMotion = true;
     for (int i = 0; i < 200; ++i)
         list.rows.push_back({"line", "row" + std::to_string(i), "午餐", "25.00 CNY", "餐饮 · 默认账户",
@@ -575,9 +727,78 @@ void longList(Scene &s) {
         require(++steps < 100, "unbounded scroll");
     }
     s.tap("row199");
-    s.show(quick());
+    auto other = quick();
+    other.reduceMotion = true;
+    other.header.extras = list.header.extras;
+    s.show(other);
     s.show(list);
     s.tap("row199");
+    s.show(other);
+    list.rows.back().key = "changed";
+    s.show(list);
+    s.tap("changed");
+    s.show(other);
+    list.header.extras[3] = "scope2";
+    list.rows.back().key = "private";
+    list.rows.back().value = "••••••";
+    s.show(list);
+    s.tap("private");
+}
+
+void scrollWindow() {
+    Scene s;
+    Page list{{"page", "book", "记录", "2", "", "", "", "root", "", {"0", "0"}}, {}};
+    list.reduceMotion = true;
+    for (int i = 0; i < 48; ++i)
+        list.rows.push_back({"line", "item" + std::to_string(i), "午餐", "", "", "", "", "tap"});
+    s.show(list);
+    const auto nav = std::dynamic_pointer_cast<NavigationController>(s.ledger.root());
+    std::shared_ptr<ScrollView> scroll;
+    for (const auto &child : nav->topViewController()->view()->subviews())
+        if (auto viewport = std::dynamic_pointer_cast<ScrollView>(child))
+            scroll = viewport;
+    require(scroll != nullptr, "missing history viewport");
+    auto block = [&](const std::string &key) {
+        const auto r = s.node(key).bounds;
+        auto view = s.window->hitTest({r.origin.x + r.size.width / 2, r.origin.y + r.size.height / 2});
+        while (view && view->superview() != scroll)
+            view = view->superview();
+        require(view != nullptr, "missing mounted block for " + key);
+        return view;
+    };
+    const auto first = block("item0");
+    const auto before = s.node("item0").bounds.origin.y;
+    scroll->setContentOffset({0, 3}, false);
+    s.advance();
+    require(block("item0") == first && std::abs(s.node("item0").bounds.origin.y - before + 3) < .5,
+            "small scroll remounted a block or left stale accessibility bounds");
+    scroll->setContentOffset({0, scroll->maximumContentOffset().y}, false);
+    s.advance();
+    require(!first->superview(), "jump retained the leading block");
+    const auto last = block("item47");
+    s.tap("item47");
+    scroll->setContentOffset({0, 0}, false);
+    s.advance();
+    require(!last->superview(), "reverse jump retained the trailing block");
+    list.rows.resize(3);
+    s.show(list);
+    const auto second = block("item1");
+    const auto y = s.node("item1").bounds.origin.y;
+    list.rows[0] = {"input", "edit", "备注", "", "", "", "", "tap,note"};
+    s.show(list);
+    require(block("item1") == second && s.node("item1").bounds.origin.y > y,
+            "reflow did not reposition a retained block");
+    s.ledger.focus("edit");
+    s.advance();
+    require(s.ledger.textRect("edit").has_value(), "focus lost the editor inside an unchanged range");
+    s.ledger.focus("");
+    s.advance();
+    s.tap("edit");
+    list.dark = true;
+    list.rows[1].key = "replacement";
+    s.show(list);
+    require(!second->superview(), "appearance change retained a stale block");
+    s.tap("replacement");
 }
 
 void compactCalendar(Scene &s) {
@@ -616,12 +837,15 @@ int main() {
         Scene s;
         quickCapture(s);
         actionMotion(s);
+        localBackdrops(s);
+        settingsSwitch(s);
         anchoredChoices(s);
         keyboard(s);
         stackedPages(s);
         periods(s);
         longList(s);
         compactCalendar(s);
+        scrollWindow();
         std::cout << "UiUi and IPR scene passed: quick capture, keyboard, navigation, modal, picker, "
                      "history, report, scroll, calendar and chart\n";
         return 0;

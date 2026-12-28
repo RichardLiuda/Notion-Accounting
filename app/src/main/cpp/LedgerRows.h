@@ -2,6 +2,7 @@
 
 #include "GlassLedger.h"
 #include "UiUi/Application/Window.h"
+#include "UiUi/Gestures/TapGestureRecognizer/TapGestureRecognizer.h"
 #include "UiUi/Interactions/FlexInteraction/FlexInteraction.h"
 #include "UiUi/Views/ActivityIndicatorView/ActivityIndicatorView.h"
 #include "UiUi/Views/Button/Button.h"
@@ -185,6 +186,31 @@ inline Surface glass(const Style &style, const ViewPtr &parent, Rect frame, doub
     }
     return {view, view->contentView()};
 }
+
+// Android can send down and up before UiUi's switch press delay has elapsed.
+// Let its press and drag recognizers win. Fall back only for an unhandled tap.
+class RowSwitch final : public Switch {
+  protected:
+    void layoutSubviews() override {
+        Switch::layoutSubviews();
+        if (!gestureRecognizers().empty())
+            return;
+        auto tap = std::make_shared<TapGestureRecognizer>();
+        for (const auto &element : subviews())
+            for (const auto &gesture : element->gestureRecognizers())
+                tap->requireFailureOf(gesture);
+        tap->addTarget(std::static_pointer_cast<RowSwitch>(shared_from_this()), &RowSwitch::quickTap);
+        addGestureRecognizer(tap);
+    }
+
+  private:
+    void quickTap() {
+        if (!isEnabled())
+            return;
+        setOn(!isOn());
+        sendActionsForEvents(ControlEvent::ValueChanged, nullptr);
+    }
+};
 
 class RowControl final : public Control {
   protected:
@@ -623,7 +649,7 @@ inline void line(const ViewPtr &parent, const Style &s, const Row &r, const Cell
           s.type(17), titleColor, FontWeight::Regular, TextAlignment::Left, 0);
     y += m.titleHeight;
     if (toggle) {
-        auto sw = std::make_shared<Switch>();
+        auto sw = std::make_shared<RowSwitch>();
         const auto fit = sw->sizeThatFits({});
         sw->setFrame({w - 16 - fit.width, center - fit.height / 2, fit.width, fit.height});
         sw->setOn(r.index() == 1);

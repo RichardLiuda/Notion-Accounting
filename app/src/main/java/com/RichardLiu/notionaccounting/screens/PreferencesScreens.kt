@@ -9,8 +9,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 
+internal const val GLASS_SETTING_TITLE = "液态玻璃"
+
+internal val MobileModel.glassSettingDetail: String
+    get() =
+        when {
+            useGlass -> "关闭后使用 Compose 流畅模式"
+            glassUnavailable -> "UiUi 启动失败，已使用 Compose 流畅模式。开启可重试"
+            else -> "当前为 Compose 流畅模式，开启后使用 UiUi"
+        }
+
 internal fun GlassPage.settingsScreen() {
     val b = s.current
+    toggle(
+        GLASS_SETTING_TITLE,
+        model.useGlass,
+        model.glassSettingDetail,
+        action = model::setUseGlass,
+    )
     if (s.demo) {
         line("退出示例账本", detail = "示例中的修改将丢弃", icon = "Star", tone = "orange") { s.demoMode(false) }
     } else {

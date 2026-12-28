@@ -31,8 +31,8 @@ android {
         minSdk = 26
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 7
-        versionName = "2.2.2"
+        versionCode = 8
+        versionName = "2.2.3"
         ndk {
             abiFilters += providers.gradleProperty("ledgerAbis")
                 .getOrElse("arm64-v8a,armeabi-v7a,x86_64,x86")
@@ -95,7 +95,7 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.13.1")
     implementation("androidx.core:core-ktx:1.19.1")
     implementation("androidx.customview:customview:1.2.0")
-    // The fallback host is only mounted on devices without a usable Vulkan backend.
+    // Android can also switch to Compose explicitly in settings.
     implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.compose.ui:ui:1.13.0")
     implementation("androidx.compose.foundation:foundation:1.13.0")

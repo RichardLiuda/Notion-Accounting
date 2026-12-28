@@ -3,6 +3,7 @@ package com.RichardLiu.notionaccounting
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.view.Choreographer
 import android.view.Surface
 import java.util.concurrent.CountDownLatch
 import me.ktiays.uiui.UiUiHostView
@@ -26,9 +27,20 @@ internal class RenderLoop(
     private var native = 0L
     @Volatile private var closed = false
     @Volatile private var surface: Surface? = null
-    // A long frame cannot accumulate a queue of old display timestamps.
+    // The display clock stays on the UI thread. If a draw spans multiple refreshes,
+    // keep the newest timestamp, never a backlog of frames or touch latency.
+    private val clock = Choreographer.getInstance()
     private var ticking = false
     private var dirty = false
+    private var latest = 0.0
+    private val sample =
+        object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                if (!ticking || closed || surface == null) return
+                latest = frameTimeNanos * 1e-9
+                clock.postFrameCallback(this)
+            }
+        }
     private var attached = false
 
     fun start(create: () -> Long) {
@@ -47,6 +59,7 @@ internal class RenderLoop(
         if (closed) return
         closed = true
         surface = null
+        clock.removeFrameCallback(sample)
         queue.post {
             if (native != 0L) {
                 if (attached) scene.onDetachSurface(native)
@@ -72,6 +85,9 @@ internal class RenderLoop(
 
     override fun onDetachSurface(handle: Long) {
         surface = null
+        clock.removeFrameCallback(sample)
+        dirty = false
+        latest = 0.0
         if (closed) return
         // SurfaceHolder requires us to finish using the window before the callback returns.
         // Any queued draws will now skip this surface.
@@ -91,9 +107,18 @@ internal class RenderLoop(
         if (closed || surface == null) return false
         if (ticking) {
             dirty = true
-            return false
+            latest = seconds
+        } else {
+            draw(seconds)
         }
+        return false
+    }
+
+    private fun draw(seconds: Double) {
         ticking = true
+        dirty = false
+        latest = seconds
+        clock.postFrameCallback(sample)
         queue.post {
             val further =
                 !closed &&
@@ -102,14 +127,15 @@ internal class RenderLoop(
                     surface?.isValid == true &&
                     scene.onTick(native, seconds)
             ui.post {
+                clock.removeFrameCallback(sample)
                 ticking = false
-                if (!closed && (dirty || further)) {
-                    dirty = false
-                    requestFrame()
+                if (!closed && surface != null && (dirty || further)) {
+                    // A refresh already elapsed while the GPU was busy. Draw immediately
+                    // with that timestamp instead of waiting another full interval.
+                    if (latest > seconds) draw(latest) else requestFrame()
                 }
             }
         }
-        return false
     }
 
     override fun onUpdateEnvironment(
@@ -129,6 +155,21 @@ internal class RenderLoop(
         }
     }
 
+    // UiUi expands one MotionEvent into a sequence of historical and current contacts.
+    // Post that entire sequence as one unit so the renderer cannot draw halfway through it.
+    private var touches: MutableList<(Long) -> Unit>? = null
+
+    fun batchTouches(dispatch: () -> Boolean): Boolean {
+        val batch = mutableListOf<(Long) -> Unit>()
+        touches = batch
+        return try {
+            dispatch()
+        } finally {
+            touches = null
+            if (batch.isNotEmpty()) submit { handle -> batch.forEach { it(handle) } }
+        }
+    }
+
     override fun onPointerEvent(
         handle: Long,
         phase: Int,
@@ -141,9 +182,10 @@ internal class RenderLoop(
         modifiers: Int,
         time: Double,
     ) {
-        submit {
+        val send: (Long) -> Unit = {
             scene.onPointerEvent(it, phase, id, kind, x, y, pressure, buttons, modifiers, time)
         }
+        touches?.add(send) ?: submit(send)
     }
 
     override fun onHoverEvent(

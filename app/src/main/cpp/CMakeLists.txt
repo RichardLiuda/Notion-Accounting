@@ -17,6 +17,10 @@ set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 add_compile_options(-g0)
 add_subdirectory("${DEPS}/UiUi" "uiui" EXCLUDE_FROM_ALL)
 
+if(ANDROID)
+    include(IPRPresentation.cmake)
+endif()
+
 if(ANDROID AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     include(IPRPath32.cmake)
 endif()

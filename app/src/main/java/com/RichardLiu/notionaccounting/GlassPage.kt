@@ -354,7 +354,12 @@ internal class GlassPage(
         }
     }
 
-    fun finish(flags: String, depth: Int, overlay: Boolean): Array<Array<String>> {
+    fun finish(
+        flags: String,
+        depth: Int,
+        overlay: Boolean,
+        layoutGeneration: Long,
+    ): Array<Array<String>> {
         val path = if (overlay) "$route/overlay" else route
         // Only a compact set of choices on a live source can use an anchored menu.
         // Search, nested forms and recovery after recreation retain the full page sheet.
@@ -381,6 +386,8 @@ internal class GlassPage(
                 depth.toString(),
                 if (overlay) "1" else "0",
                 anchor,
+                // Invalidate root tab measurements without sending a book ID over JNI.
+                if (depth == 0 && !overlay) "$layoutGeneration/${s.mask}" else "",
             )
         if (s.message.isNotEmpty()) row("toast", s.message)
         return arrayOf(header, *rows.toTypedArray())

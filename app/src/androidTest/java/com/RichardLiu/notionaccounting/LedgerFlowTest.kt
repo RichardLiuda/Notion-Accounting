@@ -135,10 +135,56 @@ class LedgerFlowTest {
 
     private fun snapshot() = main { model.session.current }
 
+    private fun layoutKey() = main {
+        presenter.frame(presenter.render()).first()[12].also { assertTrue(it.isNotBlank()) }
+    }
+
     private fun has(label: String) = main { presenter.render().rows.any { it[2] == label } }
 
     @Test
+    fun glassSettingTracksTheActiveRendererAndPermitsRetry() {
+        val initial = snapshot()
+        var glassSupported = true
+        val modeRequests = mutableListOf<Boolean>()
+        main {
+            model.rendererChange = {
+                modeRequests += model.useGlass
+                if (model.useGlass && !glassSupported) model.glassFailed()
+            }
+        }
+        field("金额", "32.10")
+        tab(3)
+
+        fun checkSwitch(checked: Boolean, hint: String) = main {
+            val page = presenter.render()
+            assertEquals("settings", page.route)
+            val row = page.rows.single { it[2] == "液态玻璃" }
+            assertEquals("toggle", row[0])
+            assertTrue(row[1] in page.events)
+            assertEquals(if (checked) "1" else "0", row[3])
+            assertTrue(row[4].contains(hint))
+            assertTrue(page.rows.indexOf(row) < page.rows.indexOfFirst { it[2] == "Notion 同步" })
+        }
+
+        checkSwitch(true, "Compose 流畅模式")
+        event("液态玻璃", "toggle", "0")
+        checkSwitch(false, "UiUi")
+        main { glassSupported = false }
+        tap("液态玻璃")
+        checkSwitch(false, "重试")
+        main { glassSupported = true }
+        event("液态玻璃", "toggle", "1")
+        checkSwitch(true, "Compose 流畅模式")
+        assertEquals(listOf(false, true, true), main { modeRequests.toList() })
+        tab(0)
+        assertTrue(main { "32.10" in presenter.render().inputs.values })
+        assertSame(initial, snapshot())
+        assertEquals(0, secretWrites)
+    }
+
+    @Test
     fun quickDraftIsSharedAcrossTabsAndOnlyUntilBookChanges() {
+        val original = layoutKey()
         field("金额", "71.60")
         field("备注（可选）", "工作餐")
         tab(1)
@@ -151,12 +197,16 @@ class LedgerFlowTest {
         tab(0)
         val draft = main { presenter.render().inputs.values.toList() }
         assertEquals(listOf("71.60", "工作餐"), draft)
+        assertEquals(original, layoutKey())
         assertTrue(snapshot().entries.isEmpty())
         tab(3)
         tap("体验示例账本")
         tap("打开")
+        val demo = layoutKey()
+        assertNotEquals(original, demo)
         assertTrue(main { presenter.render().inputs.values.all { it.isEmpty() } })
         tap("示例账本")
+        assertNotEquals(demo, layoutKey())
         assertTrue(main { presenter.render().inputs.values.all { it.isEmpty() } })
     }
 
@@ -208,6 +258,7 @@ class LedgerFlowTest {
 
     @Test
     fun pendingIncomeCancelPostAndUndo() {
+        assertFalse(has("核对到账"))
         direction(true)
         field("金额", "4321.09")
         field("备注（可选）", "十二月工资")
@@ -217,6 +268,8 @@ class LedgerFlowTest {
         val pending = snapshot()
         assertTrue(pending.entries.single().pending)
         assertEquals(0L, pending.totals(pending.entries).net)
+        tab(0)
+        assertTrue(has("核对到账"))
         tab(2)
         tap("工资待确认")
         back()
@@ -225,6 +278,9 @@ class LedgerFlowTest {
         tap("工资待确认")
         tap("确认到账")
         assertFalse(snapshot().entries.single().pending)
+        tab(0)
+        assertFalse(has("核对到账"))
+        tab(2)
         tap("工资")
         tap("删除流水")
         tap("删除")
@@ -486,7 +542,9 @@ class LedgerFlowTest {
         field("金额", "29.91")
         tap("记一笔支出")
         tab(3)
+        val unmasked = layoutKey()
         tap("隐藏金额")
+        assertNotEquals(unmasked, layoutKey())
         tap("导出账本")
         settled { backup != null }
         assertFalse(main { oldToken in requireNotNull(backup) })

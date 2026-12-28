@@ -18,6 +18,8 @@
 
 iOS 使用 Keychain，Android 使用 Keystore 保护本机加密令牌的密钥。每台设备单独授权。应用不会将令牌写入账本或 JSON 备份。手机上的账目存放在应用私有的 SQLite 数据库中，未另设数据库密码。
 
+<a id="new-book"></a>
+
 ## 2. 在第一台手机上建库
 
 1. 打开「设置 → Notion 同步 → 创建新账本模板」。
@@ -50,7 +52,7 @@ iOS 使用 Keychain，Android 使用 Keystore 保护本机加密令牌的密钥�
 1. 在当年编译 v1.0 的 Windows 账户下按 Win + R，输入 `%USERPROFILE%\.android`，查找 `debug.keystore`。macOS 默认位置为 `~/.android/debug.keystore`。如果设置过自定义目录，在原构建环境查看 [Android Studio 的 signingReport](https://developer.android.com/studio/publish/app-signing) 中的 `Store` 路径。
 2. 将原文件单独保存到本机可信目录，例如 `~/.android/notion-accounting-v1/debug.keystore`，保留原始备份。不要替换本机现有的默认密钥。项目源码和编译生成的 APK 一般不包含签名私钥。
 3. 在 Mac 的项目根目录执行 `./tools/sign-android-v1-update.sh "$HOME/.android/notion-accounting-v1/debug.keystore"`。脚本只接受与上面公开指纹匹配的证书，构建并校验版本、包名、签名和文件对齐。若因别名或口令与 Android 默认值不同而无法读取，可在本机安全环境中设置 `NOTION_V1_KEY_ALIAS`、`NOTION_V1_STORE_PASSWORD` 和 `NOTION_V1_KEY_PASSWORD`，避免把口令写进脚本、聊天或仓库。
-4. 用生成的 `build/delivery/Notion-Accounting-2.2.2-upgrade.apk` 直接安装，看到系统提示「更新」再确认。安装后可按下一节检查旧连接。应用保留旧安装的私有目录，Notion 里的历史交易仍需只读接入和核对。原机若只使用内置配置，可从旧工程 ZIP 或 1.0 APK 读取，也可手动重填。
+4. 用生成的 `build/delivery/Notion-Accounting-2.2.3-upgrade.apk` 直接安装，看到系统提示「更新」再确认。安装后可按下一节检查旧连接。应用保留旧安装的私有目录，Notion 里的历史交易仍需只读接入和核对。原机若只使用内置配置，可从旧工程 ZIP 或 1.0 APK 读取，也可手动重填。
 
 若手机上的旧应用并非 GitHub 发布版，可能需要该安装渠道自己的原签名。缺少匹配密钥时，使用独立包名的并行体验版即可保留旧版。两者无法直接相互读取本地设置。
 
@@ -66,11 +68,30 @@ iOS 使用 Keychain，Android 使用 Keystore 保护本机加密令牌的密钥�
 | 周度、月度总结未找到 | 不影响读取交易，无需补填。原关联和汇总公式都保留 |
 | 四项均未找到 | 核对是否在运行使用原签名的正式包。预览包、开发包和不同 Android 用户空间的设置相互隔离。如果 1.0 自行编译，优先尝试下方的「从 1.0 备份读取」。也可通过原工作区授权重新查找明细库 |
 
+<a id="android-v1-manual"></a>
+
+### 用 1.0 的 API Key 重新连接
+
+1. 到 [Notion 开发者门户](https://app.notion.com/developers/connections)选中原工作区的内部连接，在 Configuration 中复制令牌。找不到原连接时，工作区所有者可在同一工作区选择「New connection」，认证方式选「API token」，授予内容读取权限。详见 [Notion 内部连接说明](https://developers.notion.com/guides/connections-and-tokens/internal-connections)。
+2. 在 Content access → Edit access 中把原支出、收入明细库加入连接的访问范围。通过账本首页查找时也要授权该页。若账本首页引用了其他位置的数据库，需单独授权原始数据库。
+3. 在手机打开「设置 → Notion 同步 → 只读接入旧库」。把 1.0 的 API Key 原值填入「内部连接令牌」，无需加 `Bearer`。如果不知道数据库 ID，链接留空，点「查找已授权的旧库」。也可以粘贴原交易库 ID、明细库链接或总览页链接。
+4. 选择要读取的明细库，点「只读检查」。核对来源、笔数后选择「接入并等待核对」。在「待核对」中确认方向、账户、币种和日期。新账本同步另按[建库步骤](#new-book)设置。
+
+**1.0 的读写目标可能不同。** [原版网络层](https://github.com/RichardLiuda/Notion-Accounting/blob/v1.0/app/src/main/java/com/RichardLiu/notionaccounting/di/NetworkModule.kt#L21-L40)直连 `https://api.notion.com/v1/`，自动添加 `Authorization: Bearer …` 和 `Notion-Version: 2022-06-28`，无需中转脚本。
+
+| 操作 | 1.0 的实际请求 |
+| --- | --- |
+| [读取明细](https://github.com/RichardLiuda/Notion-Accounting/blob/v1.0/app/src/main/java/com/RichardLiu/notionaccounting/data/TransactionRepository.kt#L164-L175) | `POST /v1/databases/{id}/query`，取设置中的交易库 ID，按 `Real date` 降序读取前 100 条 |
+| [新建明细](https://github.com/RichardLiuda/Notion-Accounting/blob/v1.0/app/src/main/java/com/RichardLiu/notionaccounting/data/NotionExtensions.kt#L63-L96) | `POST /v1/pages`，父库固定取构建时的 `BuildConfig.NOTION_DATABASE_ID`。设置页改过库时，旧账有可能仍写入编译时的库 |
+| [关联汇总](https://github.com/RichardLiuda/Notion-Accounting/blob/v1.0/app/src/main/java/com/RichardLiu/notionaccounting/data/TransactionRepository.kt#L121-L150) | 根据 `Month`、`Week` 公式查找或创建总结，再更新原交易的关系。2.2 只读接入不做这一步，无需填写周、月总结 ID |
+
+找不到部分旧账时，先对照两处的明细库，尤其是自行编译时指定的库。原版新建时只传 `Reminder`、`Amount`、`Tags`，没有单独写入收支类型，[读回时统一标为支出](https://github.com/RichardLiuda/Notion-Accounting/blob/v1.0/app/src/main/java/com/RichardLiu/notionaccounting/data/NotionExtensions.kt#L118-L126)。迁入后请按实际情况核对收入。2.2 的新流水只同步到新版模板，旧汇总不会自动纳入新流水，原有 Notion 脚本和公式可以保留。
+
 <a id="android-v1-backup"></a>
 
 ### 从本人留存的 1.0 工程 ZIP 或安装包恢复
 
-**如果 1.0 是自行编译的**，旧项目会优先使用「设置」里保存的值，缺项再取构建时写入的常量。只使用内置连接时，手机里可能从未单独保存令牌。直接覆盖安装会替换应用代码，旧包中的常量不会转成新版偏好。相同版本号的不同构建也可能使用不同配置。
+**如果 1.0 是自行编译的**，旧项目读取连接配置时优先使用「设置」里保存的值，缺项再取构建时写入的常量。新建交易的目标库固定使用构建常量。只使用内置连接时，手机里可能从未单独保存令牌。直接覆盖安装会替换应用代码，旧包中的常量不会转成新版偏好。相同版本号的不同构建也可能使用不同配置。
 
 从 Android 版 2.2.1 起，可以在手机上从这类备份恢复。请保留应用和本机数据，妥善保管备份。旧包可能含有可用的连接令牌，避免上传到公开位置或转给他人。
 

@@ -14,12 +14,14 @@ internal class GlassPresenter(val model: MobileModel) {
         )
     private val memory = IdentityHashMap<Destination, GlassMemory>()
     private var bookKey = ""
+    private var layoutGeneration = 0L
 
     fun render(): GlassPage {
         val session = model.session
         val key = session.book?.settings?.bookId.orEmpty() + "/" + session.demo
         if (key != bookKey) {
             memory.clear()
+            layoutGeneration++
             bookKey = key
         }
         // Drop dismissed editors immediately, in particular any in-memory login forms.
@@ -64,6 +66,7 @@ internal class GlassPresenter(val model: MobileModel) {
             flags(page),
             model.stack.size + if (model.modal == null) 0 else 1,
             memory[destination]?.overlay != null,
+            layoutGeneration,
         )
     }
 

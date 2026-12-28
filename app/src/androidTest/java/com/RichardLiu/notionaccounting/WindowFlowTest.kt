@@ -122,6 +122,49 @@ class WindowFlowTest {
     }
 
     @Test
+    fun rendererSwitchPreservesTheDraftAndRecoversIfVulkanIsUnavailable() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            lateinit var original: MobileModel
+            var native = false
+            scenario.onActivity {
+                original = it.model
+                original.session.quick.amount = "38.50"
+                native = it.window.decorView.nativeSurface()
+            }
+
+            fun checkRenderer(expected: Boolean) {
+                waitFor("renderer change") {
+                    var changed = false
+                    scenario.onActivity {
+                        changed =
+                            it.model.useGlass == expected &&
+                                it.window.decorView.nativeSurface() == expected
+                    }
+                    changed
+                }
+                await("液态玻璃", true)
+                scenario.onActivity {
+                    assertSame(original, it.model)
+                    assertEquals(3, it.model.tab)
+                    assertEquals("38.50", it.model.session.quick.amount)
+                }
+            }
+
+            tap("设置")
+            await("液态玻璃", true)
+            if (native) tap("液态玻璃")
+            checkRenderer(false)
+            scenario.recreate()
+            checkRenderer(false)
+            tap("液态玻璃")
+            checkRenderer(native)
+            scenario.onActivity { assertEquals(!native, it.model.glassUnavailable) }
+            if (native) noCaptureError()
+        }
+    }
+
+    @Test
     fun recoveryShowsStatusBeforeRequestingInput() {
         val launch =
             Intent(runner.targetContext, WindowTestActivity::class.java)
@@ -173,7 +216,8 @@ class WindowFlowTest {
                 try {
                     var low = 255
                     var high = 0
-                    for (y in income.top until income.bottom) for (x in income.left until income.right) {
+                    for (y in income.top until income.bottom) for (x in
+                        income.left until income.right) {
                         val level = android.graphics.Color.green(image.getPixel(x, y))
                         low = minOf(low, level)
                         high = maxOf(high, level)

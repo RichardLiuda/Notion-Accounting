@@ -3,6 +3,7 @@ package com.RichardLiu.notionaccounting
 import accounting.ui.Symbol
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -37,6 +38,7 @@ internal class GlassBridge(
 
     val container = FrameLayout(activity)
     private val loop = RenderLoop(this, ::redraw)
+    private val wakePosted = AtomicBoolean()
 
     private fun redraw() {
         if (!closed) host.scheduleFrame()
@@ -47,7 +49,19 @@ internal class GlassBridge(
             override fun scheduleFrame() {
                 if (Looper.myLooper() == Looper.getMainLooper()) {
                     if (!closed) super.scheduleFrame()
-                } else main.post { redraw() }
+                } else if (!closed && wakePosted.compareAndSet(false, true)) {
+                    main.post {
+                        wakePosted.set(false)
+                        redraw()
+                    }
+                }
+            }
+
+            // Keep event handling and accessibility in UiUi. Batch only the dispatch boundary.
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                if (event.historySize == 0 && event.pointerCount == 1)
+                    return super.dispatchTouchEvent(event)
+                return loop.batchTouches { super.dispatchTouchEvent(event) }
             }
 
             override fun setDrawsPointer(draws: Boolean) {
@@ -89,6 +103,28 @@ internal class GlassBridge(
     private var imeBottom = 0
     private var darkMode = false
     private var barStyle = 0
+    private var appliedBarLight: Boolean? = null
+    private var sent: SceneFrame? = null
+
+    // Actions are rebound on each model update. Only the visible rows and appearance cross JNI.
+    private class SceneFrame(
+        val surfaceId: Long,
+        val rows: Array<Array<String>>,
+        val dark: Boolean,
+        val fontScale: Float,
+        val reduced: Boolean,
+        val contrast: Boolean,
+    ) {
+        fun matches(other: SceneFrame?) =
+            other != null &&
+                surfaceId == other.surfaceId &&
+                dark == other.dark &&
+                fontScale == other.fontScale &&
+                reduced == other.reduced &&
+                contrast == other.contrast &&
+                rows.contentDeepEquals(other.rows)
+    }
+
     private var rendering = false
     @Volatile
     var page: GlassPage? = null
@@ -155,6 +191,7 @@ internal class GlassBridge(
         if (!started) return
         host.pushEnvironment()
         host.requestApplyInsets()
+        appliedBarLight = null
         render()
     }
 
@@ -170,6 +207,7 @@ internal class GlassBridge(
         host.nativeHandle = 0
         loop.close(::destroy)
         visibleNodes = emptyArray()
+        sent = null
         page = null
     }
 
@@ -214,16 +252,24 @@ internal class GlassBridge(
                 val secure =
                     current.route.startsWith("connect/") ||
                         current.rows.any { it[0] == "input" && "secure" in it[7] }
-                if (secure) activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                val dark = darkMode
+                val flag = WindowManager.LayoutParams.FLAG_SECURE
+                if (secure != (activity.window.attributes.flags and flag != 0))
+                    activity.window.setFlags(if (secure) flag else 0, flag)
+                systemBars()
+                val next = SceneFrame(surfaceId, rows, darkMode, fontScale, reduced, contrast)
+                if (next.matches(sent)) return@observeReads
+                if (Build.VERSION.SDK_INT >= 35 && sent?.reduced != reduced) {
+                    host.requestedFrameRate =
+                        if (reduced) View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
+                        else View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+                }
+                sent = next
                 loop.submit {
-                    update(it, rows, dark, fontScale, reduced, contrast)
+                    update(it, rows, next.dark, fontScale, reduced, contrast)
                     renderSurface = surfaceId
                 }
                 host.scheduleFrame()
                 accessibility.changed()
-                systemBars()
             }
             // The first write to a state object created during a render is observable only after
             // this boundary. This host has no Compose Recomposer to publish it on our behalf.
@@ -287,6 +333,8 @@ internal class GlassBridge(
             in current.inputs -> {
                 val row = current.rows.firstOrNull { it[1] == key } ?: return false
                 editor.show(row, current.inputs.getValue(key), darkMode, bounds)
+                // Focus and IME geometry go directly to UiUi, without rebuilding the page.
+                return true
             }
             else -> {
                 val action = current.events[key] ?: return false
@@ -401,6 +449,8 @@ internal class GlassBridge(
                 2 -> true
                 else -> !darkMode
             }
+        if (appliedBarLight == light) return
+        appliedBarLight = light
         WindowCompat.getInsetsController(activity.window, container).apply {
             isAppearanceLightStatusBars = light
             isAppearanceLightNavigationBars = light

@@ -1,7 +1,6 @@
 package com.RichardLiu.notionaccounting
 
 import accounting.ui.*
-import android.os.Build
 import android.provider.Settings
 import androidx.activity.*
 import androidx.activity.compose.*
@@ -21,18 +20,16 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.layout.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.*
 
-/** Only mounted if the native Vulkan host cannot initialize on this device. */
+/** Used when the user prefers Compose or the UiUi surface could not start. */
 internal fun MainActivity.showCompatibility(model: MobileModel) {
     setContent {
         val reduced =
@@ -52,6 +49,28 @@ internal fun MainActivity.showCompatibility(model: MobileModel) {
             CompatibilityNavigation(model)
         }
     }
+}
+
+@Composable
+private fun GlassSetting(model: MobileModel) {
+    val checked = model.useGlass
+    val detail = model.glassSettingDetail
+    // One accessible switch for the whole row. Keep the label stable when the hint changes.
+    Panel(
+        Modifier.clearAndSetSemantics {
+            role = Role.Switch
+            contentDescription = GLASS_SETTING_TITLE
+            toggleableState = if (checked) ToggleableState.On else ToggleableState.Off
+            stateDescription = (if (checked) "已开启，" else "已关闭，") + detail
+            onClick {
+                model.setUseGlass(!model.useGlass)
+                true
+            }
+        }
+    ) {
+        SwitchLine(GLASS_SETTING_TITLE, checked, detail, onChange = model::setUseGlass)
+    }
+    Gap(24)
 }
 
 private data class StackFrame(val page: Destination, val depth: Int, val tab: Int)
@@ -79,8 +98,6 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
             mounted = null
         }
     }
-    val capture = rememberGraphicsLayer()
-    var position by remember { mutableStateOf(Offset.Zero) }
     var gesture by remember { mutableStateOf(false) }
     var gestureDestination by remember { mutableStateOf<Destination?>(null) }
     PredictiveBackHandler(enabled = active == null && (vm.stack.isNotEmpty() || vm.tab != 0)) {
@@ -179,7 +196,7 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
                             else 0.dp
                     )
             ) {
-                LedgerContent(item.route, messages = active == null)
+                LedgerContent(item.route, messages = active == null) { GlassSetting(vm) }
             }
         }
     }
@@ -190,17 +207,7 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
                 WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
             )
     ) {
-        Box(
-            Modifier.fillMaxSize()
-                .navigationBarsPadding()
-                .onGloballyPositioned { position = it.positionInRoot() }
-                .drawWithContent {
-                    if (Build.VERSION.SDK_INT >= 31 && vm.stack.isEmpty() && !reduced) {
-                        capture.record { this@drawWithContent.drawContent() }
-                        drawLayer(capture)
-                    } else drawContent()
-                }
-        ) {
+        Box(Modifier.fillMaxSize().navigationBarsPadding()) {
             if (gesture && previous != page)
                 Box(
                     Modifier.graphicsLayer {
@@ -245,64 +252,23 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
         }
         if (vm.stack.isEmpty() && WindowInsets.ime.getBottom(density) == 0) {
             val symbols = listOf(Symbol.Plus, Symbol.Chart, Symbol.Bars, Symbol.Gear)
-            var origin by remember { mutableStateOf(Offset.Zero) }
+            // A solid bar avoids recording and blurring the whole screen on every scroll.
             val shape = RoundedCornerShape(36.dp)
-            val opaque = Build.VERSION.SDK_INT < 31 || reduced
             Box(
                 Modifier.align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(horizontal = pageInset, vertical = 10.dp)
                     .widthIn(max = 500.dp)
                     .fillMaxWidth()
-                    .shadow(
-                        11.dp,
-                        shape,
-                        ambientColor = Color.Black.copy(.24f),
-                        spotColor = Color.Black.copy(.22f),
-                    )
-                    .clip(shape)
-                    .onGloballyPositioned { origin = it.positionInRoot() }
-                    .border(
-                        .7.dp,
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(if (colors.dark) .3f else .94f),
-                                colors.divider.copy(.55f),
-                                Color.White.copy(.5f),
-                            )
-                        ),
-                        shape,
-                    )
+                    .shadow(5.dp, shape)
+                    .background(colors.paper)
+                    .border(.5.dp, colors.divider, shape)
             ) {
-                if (!opaque) {
-                    val radius = with(density) { 18.dp.toPx() }
-                    Box(
-                        Modifier.matchParentSize()
-                            .graphicsLayer {
-                                renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
-                            }
-                            .drawBehind {
-                                with(drawContext.canvas) {
-                                    save()
-                                    translate(position.x - origin.x, position.y - origin.y)
-                                    drawLayer(capture)
-                                    restore()
-                                }
-                            }
-                    )
-                }
                 SelectionTrack(
                     count = symbols.size,
                     selected = vm.tab,
                     tint = colors.text.copy(alpha = if (colors.dark) .13f else .065f),
-                    modifier =
-                        Modifier.fillMaxWidth()
-                            .background(
-                                colors.paper.copy(
-                                    if (opaque) 1f else if (colors.dark) .82f else .73f
-                                )
-                            )
-                            .padding(5.dp),
+                    modifier = Modifier.fillMaxWidth().padding(5.dp),
                     onSelect = { vm.tab = it },
                 ) { preview ->
                     symbols.forEachIndexed { index, symbol ->

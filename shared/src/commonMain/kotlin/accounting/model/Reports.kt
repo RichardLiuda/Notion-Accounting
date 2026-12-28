@@ -53,28 +53,44 @@ data class Search(
     val status: String = "",
     val allTime: Boolean = false,
 ) {
-    val active
-        get() = this != Search()
+    // A whitespace-only search is still an active filter in the UI, but matches every text.
+    val active =
+        allTime ||
+            text.isNotEmpty() ||
+            type.isNotEmpty() ||
+            account.isNotEmpty() ||
+            category.isNotEmpty() ||
+            currency.isNotEmpty() ||
+            status.isNotEmpty()
+    private val query = text.trim()
 
-    fun matches(book: Book, entry: Entry): Boolean =
-        with(entry) {
-            val codes =
-                listOfNotNull(entry.account, destination, feeAccount).map { book.account(it) }
-            val search =
-                listOf(note, entry.category, direction.label, date.toString()) +
-                    codes.map { it.label }
-            (text.isBlank() || search.any { it.contains(text.trim(), ignoreCase = true) }) &&
-                (type.isEmpty() || direction.label == type) &&
-                (this@Search.account.isEmpty() || involves(this@Search.account)) &&
-                (this@Search.category.isEmpty() || entry.category == this@Search.category) &&
-                (currency.isEmpty() || codes.any { it.currency == currency }) &&
-                when (status) {
-                    "待到账" -> pending
-                    "已入账" -> !pending
-                    "待折算" -> !pending && book.reported(this) == null
-                    else -> true
-                }
+    private inline fun anyAccount(
+        book: Book,
+        entry: Entry,
+        matches: (Account) -> Boolean,
+    ): Boolean =
+        matches(book.account(entry.account)) ||
+            (entry.destination != null && matches(book.account(entry.destination))) ||
+            (entry.feeAccount != null && matches(book.account(entry.feeAccount)))
+
+    fun matches(book: Book, entry: Entry): Boolean {
+        if (type.isNotEmpty() && entry.direction.label != type) return false
+        if (account.isNotEmpty() && !entry.involves(account)) return false
+        if (category.isNotEmpty() && entry.category != category) return false
+        when (status) {
+            "待到账" -> if (!entry.pending) return false
+            "已入账" -> if (entry.pending) return false
+            "待折算" -> if (entry.pending || book.reported(entry) != null) return false
         }
+        if (currency.isNotEmpty() && !anyAccount(book, entry) { it.currency == currency })
+            return false
+        return query.isEmpty() ||
+            entry.note.contains(query, ignoreCase = true) ||
+            entry.category.contains(query, ignoreCase = true) ||
+            entry.direction.label.contains(query, ignoreCase = true) ||
+            entry.date.toString().contains(query, ignoreCase = true) ||
+            anyAccount(book, entry) { it.label.contains(query, ignoreCase = true) }
+    }
 }
 
 fun Book.valuation(date: LocalDate): Pair<Long, Int> {

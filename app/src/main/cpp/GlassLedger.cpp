@@ -1,11 +1,13 @@
 #include "GlassLedger.h"
 #include "Scene/GradientLayer.h"
+#include "Scene/LayerOutput.h"
 #include "ChoiceMenu.h"
 #include "LedgerRows.h"
 #include "UiUi/Controllers/NavigationController/NavigationController.h"
 #include "UiUi/Controllers/Presentation/SheetPresentationController.h"
 #include "UiUi/Views/ScrollView/ScrollView.h"
 #include "UiUi/Views/TabBar/TabBar.h"
+#include <algorithm>
 #include <array>
 #include <charconv>
 
@@ -186,6 +188,23 @@ struct Block {
     }
 };
 
+// Blank space between the two floating controls still belongs to the scroll view.
+class FloatingControls final : public View {
+  public:
+    ViewPtr hitTest(ipr::Point point) override {
+        auto hit = View::hitTest(point);
+        return hit.get() == this ? nullptr : hit;
+    }
+
+  protected:
+    void traitCollectionDidChange(const TraitCollection &previous) override {
+        View::traitCollectionDidChange(previous);
+        // A new render scale can leave the geometry in points unchanged.
+        if (previous.displayScale != traitCollection().displayScale)
+            layer()->setNeedsRedraw();
+    }
+};
+
 // A scroll view holds just the visible groups and a short prefetch margin.
 // Keep the current offset through validation and network updates. The quick
 // action and tab bar use independent layers above the same scroll content.
@@ -200,21 +219,33 @@ class Body final : public View, public ScrollViewDelegate {
         scroll_->setAutomaticallyAdjustsScrollIndicatorInsets(false);
         scroll_->setDirectionalLockEnabled(true);
         scroll_->setClipsToBounds(true);
+        // The viewport starts below the navigation bar, including on sheets.
+        scroll_->topEdgeEffect().setHidden(true);
         addSubview(scroll_);
-        // UiUi handles the top scroll edge. Fade only the last strip of
-        // scrolling content under our custom bottom navigation and action.
+        // Fade only the last strip of content under the floating controls.
         edge_ = block(shared_from_this(), {});
         edgeFade_ = std::make_shared<ipr::GradientLayer>();
         edgeFade_->setStartPoint({.5, 0});
         edgeFade_->setEndPoint({.5, 1});
         edge_->layer()->addSublayer(edgeFade_);
+        floating_ = std::make_shared<FloatingControls>();
+        addSubview(floating_);
+        // UiUi places private subviews alongside the original backing layer
+        // inside a MultiLayer. Only the backing may stop drawing. The outer
+        // view must stay visible to hit testing and lifted lens portals.
+        cachedControls_ = std::make_shared<View>();
+        cachedControls_->setUserInteractionEnabled(false);
+        floating_->addPrivateSubview(cachedControls_);
     }
 
     void bind(const Page &page, const std::shared_ptr<Glyphs> &glyphs, Event send, bool atRoot) {
         const bool changedRoute = route_ != page.header.key || tab_ != page.header.index();
         const bool appearance = !style_.glyphs || style_.scale != page.scale || style_.dark != page.dark ||
                                 style_.contrast != page.highContrast || style_.reduced != page.reduceMotion;
-        fillTabs_ = atRoot;
+        // The presenter changes this opaque generation on a book or privacy
+        // switch. Older presenters omit it and never cache a departing page.
+        const auto scope = atRoot && page.header.extras.size() > 3 ? page.header.extras[3] : std::string{};
+        const bool reset = appearance || scope != layoutScope_;
         if (changedRoute) {
             if (tab_ >= 0 && tab_ < 4)
                 offsets_[tab_] = scroll_->contentOffset().y;
@@ -227,6 +258,27 @@ class Body final : public View, public ScrollViewDelegate {
                 View::animate(.17, [scroll = scroll_] { scroll->setAlpha(1); });
             }
         }
+        if (reset || changedRoute) {
+            for (auto &group : groups_)
+                group.unmount();
+            if (reset) {
+                tabLayouts_ = {};
+                layoutScope_ = scope;
+            } else if (!scope.empty() && fillTabs_ && !needsMeasure_ && tab_ > 0 && tab_ < 4 &&
+                       (route_ == "book" || route_ == "report" || route_ == "settings") &&
+                       rows_.size() <= 256 && std::none_of(rows_.begin(), rows_.end(), [](const Row &row) {
+                           return row.kind == "input" || row.has("secure");
+                       })) {
+                // Keep measured rows only. No views, listeners or editors survive.
+                tabLayouts_[tab_] = std::move(groups_);
+            }
+            groups_.clear();
+            mountedBegin_ = mountedEnd_ = 0;
+            sticky_.unmount();
+            toast_.unmount();
+            layoutWidth_ = 0;
+        }
+        fillTabs_ = atRoot;
         style_ = {glyphs,
                   std::move(send),
                   page.scale,
@@ -253,18 +305,10 @@ class Body final : public View, public ScrollViewDelegate {
         // Direct contact should lift the selection before the finger moves.
         // Keep normal scroll arbitration on forms and long lists.
         scroll_->setDelaysContentTouches(!style_.quick);
-        if (appearance || changedRoute) {
-            for (auto &group : groups_)
-                group.unmount();
-            groups_.clear();
-            sticky_.unmount();
-            toast_.unmount();
-            layoutWidth_ = 0;
-        }
         if (atRoot) {
             if (!tabs_) {
                 tabs_ = std::make_shared<TabBar>();
-                addSubview(tabs_);
+                floating_->addSubview(tabs_);
                 tabs_->setSelectionChanged([send = style_.send](auto tab, size_t index) {
                     send(Node{"tab", std::to_string(index), screenRect(tab)});
                 });
@@ -309,10 +353,12 @@ class Body final : public View, public ScrollViewDelegate {
     void focus(const std::string &key) {
         if (key == focus_)
             return;
-        for (auto &group : groups_) {
+        for (size_t i = mountedBegin_; i < mountedEnd_; ++i) {
+            auto &group = groups_[i];
             for (const auto &row : group.rows)
                 if (row.key == key || row.key == focus_) {
                     group.unmount();
+                    rebindVisible_ = true;
                     break;
                 }
         }
@@ -323,8 +369,8 @@ class Body final : public View, public ScrollViewDelegate {
 
     std::optional<Rect> textRect(std::string_view key) const {
         const auto clip = visibleArea();
-        for (const auto &group : groups_) {
-            for (const auto &target : group.targets) {
+        for (size_t i = mountedBegin_; i < mountedEnd_; ++i) {
+            for (const auto &target : groups_[i].targets) {
                 if (target.key != key || !target.input)
                     continue;
                 auto box = screenRect(target.anchor, *target.input);
@@ -337,8 +383,8 @@ class Body final : public View, public ScrollViewDelegate {
 
     void appendNodes(std::vector<Node> &nodes) const {
         const auto clip = visibleArea();
-        for (const auto &group : groups_) {
-            for (const auto &t : group.targets) {
+        for (size_t i = mountedBegin_; i < mountedEnd_; ++i) {
+            for (const auto &t : groups_[i].targets) {
                 if (auto bounds = intersect(t.bounds(), clip))
                     nodes.push_back({t.key, t.value, *bounds});
             }
@@ -372,8 +418,10 @@ class Body final : public View, public ScrollViewDelegate {
     }
 
     void scrollViewDidScroll(ScrollView &) override {
-        if (!layingOut_)
+        if (!layingOut_) {
+            updateBackdrop();
             mountVisible();
+        }
     }
 
   protected:
@@ -406,14 +454,12 @@ class Body final : public View, public ScrollViewDelegate {
         // Keep the original one-tap commit above the IME, without squeezing
         // the tab platter into the same space as a number keyboard.
         const bool showTabs = tabs_ && fillTabs_ && safe.bottom < 100 && h >= 210;
-        if (tabs_) {
+        const double tabY = floor - 62;
+        if (tabs_)
             tabs_->setHidden(!showTabs);
-            if (showTabs) {
-                const double barWidth = std::min(674., w);
-                tabs_->setFrame({center - barWidth / 2, floor - 62, barWidth, 62});
-                floor -= 74;
-            }
-        }
+        if (showTabs)
+            floor -= 74;
+        std::optional<Rect> actionFrame;
         if (pinned_) {
             const auto fit = measure(*pinned_, style_, width);
             // A landscape IME can leave less room than a field and a button.
@@ -428,12 +474,23 @@ class Body final : public View, public ScrollViewDelegate {
                     sticky_.rows = {*pinned_};
                     sticky_.cells = {fit};
                 }
-                sticky_.frame = frame;
-                sticky_.mount(shared_from_this(), style_, {});
+                actionFrame = frame;
                 floor = frame.origin.y - 12;
             }
         }
         viewport_ = std::max(1., floor - safe.top);
+        const double top = std::max(safe.top, floor - 20);
+        const Rect dock{0, top, b.size.width, std::max(1., b.size.height - safe.bottom - top)};
+        floating_->setFrame(dock);
+        if (showTabs) {
+            const double barWidth = std::min(674., w);
+            tabs_->setFrame({center - barWidth / 2, tabY - top, barWidth, 62});
+        }
+        if (actionFrame) {
+            sticky_.frame = *actionFrame;
+            sticky_.frame.origin.y -= top;
+            sticky_.mount(floating_, style_, {});
+        }
         if (needsMeasure_ || width != layoutWidth_ || scrollWidth_ != w)
             plan(width, w);
         const double padding = std::max(0., h - viewport_);
@@ -464,6 +521,7 @@ class Body final : public View, public ScrollViewDelegate {
             scroll_->setContentOffset({0, desired}, false);
         restoreOffset_.reset();
         reveal_ = false;
+        updateBackdrop();
         mountVisible();
         if (message_)
             presentToast(center, width, safe.top, floor);
@@ -471,6 +529,41 @@ class Body final : public View, public ScrollViewDelegate {
     }
 
   private:
+    void updateBackdrop() {
+        // A scrolling backdrop must stay live, including during elastic overscroll.
+        if (!cachedControls_)
+            return;
+        const bool glassButton = sticky_.surface.outer && pinned_ && !pinned_->has("disabled") &&
+                                 !style_.contrast;
+        const bool hasGlass = glassButton || (tabs_ && !tabs_->isHidden());
+        const bool cache = hasGlass && !(pinned_ && pinned_->has("busy")) && contentHeight_ + 20 <= viewport_ &&
+                           contentHeight_ + 20 <= viewport_ + scroll_->contentOffset().y;
+        const auto source = floating_->layer();
+        const auto display = cachedControls_->layer();
+        if (cache && floating_->backgroundColor() != style_.canvas())
+            floating_->setBackgroundColor(style_.canvas());
+        if (cache == bool(display->content()))
+            return;
+        source->setIsolatesCompositing(cache);
+        source->setCompositesInParent(!cache);
+        if (!cache) {
+            source->removeRenderingObserver(this);
+            display->setContent(nullptr);
+            floating_->setBackgroundColor(Color::clear());
+            return;
+        }
+        // The only input behind this group is the flat canvas. Preserve the
+        // original views, gestures and hit testing while IPR retains their
+        // output. Invalidate on every subtree change, including each frame
+        // of a press or spring, without waiting for another model update.
+        auto output = std::make_shared<ipr::LayerOutput>(source, ipr::LayerOutputUpdateMode::Manual);
+        display->setContent(std::make_shared<ipr::LayerOutputContent>(output));
+        source->addRenderingObserver(this, [weak = std::weak_ptr(output)](auto &, auto) {
+            if (auto current = weak.lock())
+                current->requestUpdate();
+        });
+    }
+
     Rect visibleArea() const {
         const auto frame = screenRect(scroll_);
         return {frame.origin.x, frame.origin.y, frame.size.width, std::min(frame.size.height, viewport_)};
@@ -479,19 +572,34 @@ class Body final : public View, public ScrollViewDelegate {
     void mountVisible() {
         const double begin = scroll_->contentOffset().y - 118;
         const double end = scroll_->contentOffset().y + scroll_->bounds().size.height + 118;
-        for (auto &g : groups_) {
-            const auto y = g.frame.origin.y;
-            if (y < end && y + g.frame.size.height > begin)
-                g.mount(scroll_, style_, focus_);
-            else if (g.surface.outer)
-                g.unmount();
-        }
+        // plan() stacks non-overlapping blocks. Find both edges even on a jump
+        // across the whole list, without touching any intermediate views.
+        const auto first = std::partition_point(groups_.begin(), groups_.end(), [begin](const Block &g) {
+            return g.frame.origin.y + g.frame.size.height <= begin;
+        });
+        const auto last = std::partition_point(first, groups_.end(), [end](const Block &g) {
+            return g.frame.origin.y < end;
+        });
+        const size_t start = first - groups_.begin();
+        const size_t stop = last - groups_.begin();
+        if (!rebindVisible_ && start == mountedBegin_ && stop == mountedEnd_)
+            return;
+        for (size_t i = mountedBegin_; i < mountedEnd_; ++i)
+            if (i < start || i >= stop)
+                groups_[i].unmount();
+        for (size_t i = start; i < stop; ++i)
+            if (rebindVisible_ || i < mountedBegin_ || i >= mountedEnd_)
+                groups_[i].mount(scroll_, style_, focus_);
+        mountedBegin_ = start;
+        mountedEnd_ = stop;
+        rebindVisible_ = false;
     }
 
     void plan(double w, double scrollWidth) {
         auto old = std::move(groups_);
         groups_.clear();
-        const bool resized = w != layoutWidth_;
+        if (layoutWidth_ == 0 && fillTabs_ && tab_ > 0 && tab_ < 4)
+            old = std::move(tabLayouts_[tab_]);
         double y = topPadding_;
         for (size_t i = 0; i < rows_.size();) {
             const auto &r = rows_[i];
@@ -516,8 +624,7 @@ class Body final : public View, public ScrollViewDelegate {
                     y += r.kind == "line" && last.kind == "line" ? 24 : 14;
             }
             Block group;
-            if (!resized && n < old.size() && old[n].frame.size.width == width &&
-                old[n].canReuse(batch, focus_)) {
+            if (n < old.size() && old[n].frame.size.width == width && old[n].canReuse(batch, focus_)) {
                 group = std::move(old[n]);
                 group.refresh(batch, !style_.reduced);
             } else {
@@ -536,6 +643,11 @@ class Body final : public View, public ScrollViewDelegate {
         }
         for (auto &unused : old)
             unused.unmount();
+        // Reuse only moves blocks at the same index. Retained blocks may have
+        // shifted and replacements need mounting even if both edges stayed put.
+        mountedBegin_ = std::min(mountedBegin_, groups_.size());
+        mountedEnd_ = std::min(mountedEnd_, groups_.size());
+        rebindVisible_ = true;
         layoutWidth_ = w;
         scrollWidth_ = scrollWidth;
         contentHeight_ = y + 14;
@@ -569,10 +681,16 @@ class Body final : public View, public ScrollViewDelegate {
     bool layingOut_ = false, fillTabs_ = false, needsMeasure_ = true, reveal_ = false;
     std::optional<double> restoreOffset_;
     std::array<double, 4> offsets_{};
+    std::string layoutScope_;
+    std::array<std::vector<Block>, 4> tabLayouts_;
     double topPadding_ = 0, layoutWidth_ = 0, scrollWidth_ = 0, contentHeight_ = 0, viewport_ = 0;
     std::vector<Row> rows_;
     std::vector<Block> groups_;
+    size_t mountedBegin_ = 0, mountedEnd_ = 0;
+    bool rebindVisible_ = false;
     std::shared_ptr<ScrollView> scroll_;
+    std::shared_ptr<FloatingControls> floating_;
+    ViewPtr cachedControls_;
     ViewPtr edge_;
     std::shared_ptr<ipr::GradientLayer> edgeFade_;
     std::shared_ptr<TabBar> tabs_;

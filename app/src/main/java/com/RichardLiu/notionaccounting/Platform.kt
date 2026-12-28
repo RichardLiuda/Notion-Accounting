@@ -67,14 +67,46 @@ internal class CredentialStore(context: Context) {
 
 internal data class Destination(val route: String, val title: String)
 
-internal open class MobileModel(application: Application, store: Store) :
-    AndroidViewModel(application), MobileHost, LegacyBackupHost {
-    constructor(application: Application) : this(application, androidStore(application))
+internal open class MobileModel(
+    application: Application,
+    store: Store,
+    private val display: SharedPreferences? = null,
+) : AndroidViewModel(application), MobileHost, LegacyBackupHost {
+    constructor(
+        application: Application
+    ) : this(
+        application,
+        androidStore(application),
+        application.getSharedPreferences("notion-display", Context.MODE_PRIVATE),
+    )
 
     private val context: Application
         get() = getApplication()
 
     private val credentials = CredentialStore(context)
+    // Display settings belong to this installation, never to a synced book or its backup.
+    private var prefersGlass by mutableStateOf(display?.getBoolean("glass", true) ?: true)
+    var glassUnavailable by mutableStateOf(false)
+        private set
+
+    val useGlass: Boolean
+        get() = prefersGlass && !glassUnavailable
+
+    var rendererChange: (() -> Unit)? = null
+
+    fun setUseGlass(enabled: Boolean) {
+        if (enabled == useGlass) return
+        prefersGlass = enabled
+        glassUnavailable = false
+        display?.edit { putBoolean("glass", enabled) }
+        rendererChange?.invoke()
+    }
+
+    fun glassFailed() {
+        // Keep a failed attempt separate from an explicit choice. The switch can retry.
+        glassUnavailable = true
+    }
+
     var tab by mutableIntStateOf(0)
     val stacks = List(4) { mutableStateListOf<Destination>() }
     val stack

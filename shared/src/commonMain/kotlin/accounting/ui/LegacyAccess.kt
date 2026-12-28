@@ -114,8 +114,10 @@ class LegacyAccess(private val session: LedgerSession) {
             when {
                 backupApplied -> "已从 1.0 备份填入本次表单。只读检查后，确认接入才会加密保存。"
                 previous.hasToken -> "已填入本机可用配置。确认接入后才会加密保存，周、月总结无需填写。"
-                previous.found -> "请在 Notion 开发者门户查看原内部连接令牌，仅在本机填写。周、月总结无需填写。"
-                canPickBackup -> "若 1.0 在编译时写入了连接，可从旧工程 ZIP 或 APK 读取。也可手动填入原令牌，查找已授权的旧库。"
+                previous.found ->
+                    "在 Notion 开发者门户查找原连接。把 1.0 的 API Key 填入下方令牌栏，无需加 Bearer。周、月总结无需填写。"
+                canPickBackup ->
+                    "1.0 的 API Key 就是内部连接令牌。粘贴原值，无需加 Bearer。链接留空可查找已授权的旧库。自行编译的版本也可从旧工程 ZIP 或 APK 读取。"
                 else -> "若 1.0 在编译时写入了连接，更新后可能读不到旧安装包里的配置。请保留本机数据，在下方填写原内部连接令牌，再查找已授权的明细库。"
             }
 

@@ -6,16 +6,20 @@ import accounting.ui.choices
 internal fun GlassPage.quickScreen() {
     val form = s.quick
     val book = s.current
+    val account = form.account
+    val accounts = book.activeAccounts
+    val day = s.day
     top("账户与转账", "Wallet") { s.host.open("accounts", "账户", false) }
     top("详细记账", "Note") { form.details() }
     direction(form.expense) { if (!s.saving) form.expense = it }
-    quickAmount(form.amount, form.account.currency, !s.saving) { form.amount = it }
-    if (form.error.isNotBlank()) hint(form.error, "red")
+    quickAmount(form.amount, account.currency, !s.saving) { form.amount = it }
+    val error = form.error
+    if (error.isNotBlank()) hint(error, "red")
     group {
         category(form.category, form.tags) { if (!s.saving) form.category = it }
         input("备注（可选）", form.note, "可选", "note,trailing", !s.saving) { form.note = it }
-        if (book.activeAccounts.size > 1 || form.account.currency != book.settings.base) {
-            picker("账户", form.account.id, book.activeAccounts.choices()) {
+        if (accounts.size > 1 || account.currency != book.settings.base) {
+            picker("账户", account.id, accounts.choices()) {
                 form.selectedAccount = it
             }
         }
@@ -31,15 +35,17 @@ internal fun GlassPage.quickScreen() {
             s.host.open("legacyReview", "旧账核对", true)
         }
     }
-    if (book.plans.isNotEmpty() || book.entries.any { it.pending }) {
-        val count =
-            book.occurrences(s.day).count { !it.completed && it.due <= s.day } +
-                book.entries.count { it.pending && it.date <= s.day }
-        if (count > 0)
-            line("核对到账", "$count 笔", icon = "Clock", tone = "green") {
-                s.host.open("plans", "计划", false)
-            }
-    }
+    val count =
+        rememberBookValue("dueCount", book, day) {
+            val recurring =
+                if (book.plans.isEmpty()) 0
+                else book.occurrences(day).count { !it.completed && it.due <= day }
+            recurring + book.entries.count { it.pending && it.date <= day }
+        }
+    if (count > 0)
+        line("核对到账", "$count 笔", icon = "Clock", tone = "green") {
+            s.host.open("plans", "计划", false)
+        }
     sticky(if (s.saving) "保存中" else form.label, if (form.expense) "blue" else "green", form.ready) {
         form.submit()
     }

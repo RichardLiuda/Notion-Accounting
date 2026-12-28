@@ -4,17 +4,42 @@ import accounting.model.*
 import accounting.ui.categorySymbol
 import accounting.ui.choices
 import accounting.ui.options
+import java.lang.ref.WeakReference
+import kotlinx.datetime.LocalDate
 import kotlinx.datetime.number
+
+/** Each screen keeps one result per key, never an old ledger or the calculation closure. */
+private class BookValue<T : Any> {
+    var source: WeakReference<Book>? = null
+    var date: LocalDate? = null
+    var value: T? = null
+}
+
+internal fun <T : Any> GlassPage.rememberBookValue(
+    key: String,
+    book: Book,
+    date: LocalDate? = null,
+    calculate: () -> T,
+): T {
+    val cached = remember("bookValue:$key") { BookValue<T>() }
+    if (cached.source?.get() === book && cached.date == date) return requireNotNull(cached.value)
+    val result = calculate()
+    cached.source = WeakReference(book)
+    cached.date = date
+    cached.value = result
+    return result
+}
 
 internal fun GlassPage.ledgerScreen() {
     val b = s.current
     val month = s.month
     val filter = s.search
-    val current = month == s.day.monthStart()
+    val day = s.day
+    val current = month == day.monthStart()
+    val monthDates = if (filter.allTime) null else month..month.monthEnd()
     val rows =
         b.entries.filter { e ->
-            (filter.allTime || e.date in month..month.monthEnd()) &&
-                (!filter.active || filter.matches(b, e))
+            (monthDates == null || e.date in monthDates) && (!filter.active || filter.matches(b, e))
         }
     fun shiftPeriod(offset: Int) {
         val target = if (offset == 0) s.day.monthStart() else month.monthShift(offset)
@@ -62,8 +87,10 @@ internal fun GlassPage.ledgerScreen() {
         }
     }
     if (current && !filter.active) {
-        val due = b.occurrences(s.day).filter { !it.completed && it.due <= s.day }
-        val pending = b.entries.filter { it.pending && it.date <= s.day }
+        val due =
+            if (b.plans.isEmpty()) emptyList()
+            else b.occurrences(day).filter { !it.completed && it.due <= day }
+        val pending = b.entries.filter { it.pending && it.date <= day }
         val count = due.size + pending.size
         if (count > 0) {
             val next = due.firstOrNull()
@@ -119,10 +146,11 @@ internal fun GlassPage.ledgerScreen() {
         }
     } else transactionList(rows, "book:$month:${filter.hashCode()}")
     if (!s.demo && s.connection != null) {
+        val unsent = if (s.busy) 0 else b.unsent
         hint(
             when {
                 s.busy -> s.progress
-                b.unsent > 0 -> "本机已保存 · ${b.unsent} 条等待同步"
+                unsent > 0 -> "本机已保存 · $unsent 条等待同步"
                 else -> "已同步到 Notion"
             }
         )
@@ -131,17 +159,19 @@ internal fun GlassPage.ledgerScreen() {
 
 internal fun GlassPage.transactionList(rows: List<Entry>, key: String = "entries") {
     val b = s.current
+    val today = s.day
+    val yesterday = today.shift(-1)
     paged(rows, key) { page ->
         page
             .groupBy { it.date }
             .forEach { (date, dayRows) ->
                 val weekday =
                     when (date) {
-                        s.day -> "今天"
-                        s.day.shift(-1) -> "昨天"
+                        today -> "今天"
+                        yesterday -> "昨天"
                         else -> "周" + "一二三四五六日"[date.dayOfWeek.ordinal]
                     }
-                val year = if (date.year == s.day.year) "" else "${date.year}年"
+                val year = if (date.year == today.year) "" else "${date.year}年"
                 section("$weekday  $year${date.chineseDay()}")
                 group {
                     for (entry in dayRows) {
@@ -202,10 +232,16 @@ internal fun GlassPage.filterScreen(searching: Boolean) {
             allTime = state["allTime"]?.toBoolean() ?: defaults.allTime,
         )
     val any = listOf("" to "全部")
+    val month = s.month
     val count =
-        b.entries.count {
-            (filter.allTime || it.date.monthStart() == s.month) && filter.matches(b, it)
-        }
+        if (filter == Search(allTime = true)) b.entries.size
+        else
+            b.entries.count {
+                (filter.allTime ||
+                    (month.day == 1 &&
+                        it.date.year == month.year &&
+                        it.date.month == month.month)) && filter.matches(b, it)
+            }
     group {
         input("搜索", filter.text, "备注、分类、账户或日期") { state["text"] = it }
         toggle("搜索全部日期", filter.allTime) { state["allTime"] = it.toString() }
@@ -215,8 +251,14 @@ internal fun GlassPage.filterScreen(searching: Boolean) {
         picker("类型", filter.type, any + Direction.entries.map { it.label }.options()) {
             state["type"] = it
         }
+        val categories =
+            rememberBookValue("categories", b) {
+                b.entries.mapTo(linkedSetOf()) { it.category }.filter { it.isNotBlank() }
+            }
         val tags =
-            (b.entries.map { it.category } + filter.category).filter { it.isNotBlank() }.distinct()
+            if (filter.category.isNotBlank() && filter.category !in categories)
+                categories + filter.category
+            else categories
         picker("分类", filter.category, any + tags.options()) { state["category"] = it }
         picker("账户", filter.account, any + b.accounts.choices()) { state["account"] = it }
         val currencies = b.accounts.map { it.currency }.distinct()

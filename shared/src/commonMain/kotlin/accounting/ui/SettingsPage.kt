@@ -9,12 +9,13 @@ import androidx.compose.ui.unit.dp
 import kotlinx.datetime.*
 
 @Composable
-fun SettingsPage() {
+fun SettingsPage(header: (@Composable () -> Unit)? = null) {
     val s = app
     val b = s.current
     var enableDemo by remember { mutableStateOf(false) }
     ScreenList {
         item {
+            header?.invoke()
             if (s.demo) {
                 Panel {
                     Line("退出示例账本", detail = "示例中的修改将丢弃。", icon = Symbol.Star) {

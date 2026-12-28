@@ -12,7 +12,11 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 
 @Composable
-fun LedgerContent(route: String, messages: Boolean = true) {
+fun LedgerContent(
+    route: String,
+    messages: Boolean = true,
+    settingsHeader: (@Composable () -> Unit)? = null,
+) {
     val s = app
     val arg = route.substringAfter('/', "")
     Box(Modifier.fillMaxSize().background(palette.canvas)) {
@@ -30,7 +34,7 @@ fun LedgerContent(route: String, messages: Boolean = true) {
                     Pages.ACCOUNTS -> AccountsPage()
                     Pages.PLANS -> PlansPage()
                     Pages.REPORT -> StatisticsPage()
-                    Pages.SETTINGS -> SettingsPage()
+                    Pages.SETTINGS -> SettingsPage(settingsHeader)
                     "sync" -> SyncPage()
                     "connect" -> ConnectSheet(arg)
                     "resolve" -> ResolveSheet(arg)
