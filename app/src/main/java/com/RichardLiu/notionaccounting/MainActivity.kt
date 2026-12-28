@@ -1,6 +1,7 @@
 package com.RichardLiu.notionaccounting
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -58,6 +59,16 @@ open class MainActivity : ComponentActivity() {
                     else model.session.notifyUser("请检查文件大小和权限")
                 }
         }
+    private val v1File =
+        registerForActivityResult(
+            object : OpenDocument() {
+                override fun createIntent(context: Context, input: Array<String>) =
+                    super.createIntent(context, input).putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+            }
+        ) { uri ->
+            model.v1Documents.selected(uri)
+        }
+
     private val ask =
         registerForActivityResult(RequestPermission()) { granted ->
             if (granted) model.alerts(model.pendingAlerts, false) else model.session.alertsDenied()
@@ -66,6 +77,11 @@ open class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        lifecycleScope.launch(Dispatchers.IO) {
+            V1BackupReader.discardAbandonedFiles(applicationContext)
+        }
+        // Document providers may label an APK or the project ZIP as generic binary data.
+        model.v1Documents.launchPicker = { v1File.launch(arrayOf("*/*")) }
         model.saveRequest = { save.launch(it) }
         model.loadRequest = {
             load.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
@@ -104,7 +120,8 @@ open class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        model.session.foreground()
+        // Returning from the local picker must not trigger foreground synchronization.
+        if (model.modal?.route != "connect/legacy") model.session.foreground()
         if (::glass.isInitialized) glass.resume()
     }
 
@@ -120,6 +137,7 @@ open class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (::glass.isInitialized && !compatibility) glass.close()
+        model.v1Documents.launchPicker = null
         model.copyText = null
         model.saveRequest = null
         model.loadRequest = null

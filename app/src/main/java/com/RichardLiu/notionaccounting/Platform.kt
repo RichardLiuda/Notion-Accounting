@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import java.security.KeyStore
 import javax.crypto.*
 import javax.crypto.spec.GCMParameterSpec
@@ -67,7 +68,7 @@ internal class CredentialStore(context: Context) {
 internal data class Destination(val route: String, val title: String)
 
 internal open class MobileModel(application: Application, store: Store) :
-    AndroidViewModel(application), MobileHost {
+    AndroidViewModel(application), MobileHost, LegacyBackupHost {
     constructor(application: Application) : this(application, androidStore(application))
 
     private val context: Application
@@ -79,7 +80,15 @@ internal open class MobileModel(application: Application, store: Store) :
     val stack
         get() = stacks[tab]
 
-    var modal by mutableStateOf<Destination?>(null)
+    val v1Documents = V1DocumentFlow(application, viewModelScope)
+    private var sheet by mutableStateOf<Destination?>(null)
+    var modal: Destination?
+        get() = sheet
+        set(value) {
+            if (value !== sheet) v1Documents.cancel()
+            sheet = value
+        }
+
     var copyText: ((String, String) -> Unit)? = null
     var saveRequest: ((String) -> Unit)? = null
     var loadRequest: (() -> Unit)? = null
@@ -89,7 +98,15 @@ internal open class MobileModel(application: Application, store: Store) :
     val session = LedgerSession(this, store)
     val presenter by lazy { GlassPresenter(this) }
 
+    override fun pickV1Backup(form: LegacyAccess) {
+        check(modal?.route == "connect/legacy" && !session.demo)
+        v1Documents.begin(form)
+    }
+
+    override fun cancelV1Backup(form: LegacyAccess) = v1Documents.cancel(form)
+
     override fun onCleared() {
+        v1Documents.cancel()
         session.close()
     }
 

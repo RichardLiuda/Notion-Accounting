@@ -387,19 +387,60 @@ private fun LegacySheet() {
         if (s.busy) Hint(s.progress, palette.blue)
         if (s.lastError.isNotBlank()) Hint(s.lastError, palette.red)
         if (s.busy) return@Editor
-        if (history == null) {
-            Section("本机旧版配置")
+        if (form.readingBackup) {
+            Section("读取 1.0 备份")
+            Hint("正在本机检查文件，不会上传。")
+            TextAction("取消") { form.cancelBackup() }
+            return@Editor
+        }
+        val offer = form.backupOffer
+        if (offer != null) {
+            Section("1.0 备份预览")
             Panel {
-                form.status.forEachIndexed { index, (key, value) ->
+                offer.status.forEachIndexed { index, (key, value) ->
                     if (index > 0) Rule()
                     Line(key, value)
                 }
             }
+            Hint(form.backupPreviewHint, if (offer.usable) palette.secondary else palette.orange)
+            if (offer.usable) {
+                Action("确认填入") { form.confirmBackup() }
+                Gap()
+            }
+            Action("取消", secondary = true) { form.cancelBackup() }
+            return@Editor
+        }
+        if (history == null) {
+            if (!form.backupApplied) {
+                Section("本机旧版配置")
+                Panel {
+                    form.status.forEachIndexed { index, (key, value) ->
+                        if (index > 0) Rule()
+                        Line(key, value)
+                    }
+                }
+            }
             Hint(form.setupHint)
+            if (form.canPickBackup) {
+                if (form.backupApplied) {
+                    TextAction("撤销填入") { form.undoBackup() }
+                } else {
+                    Action("从 1.0 备份读取", secondary = true, icon = Symbol.Folder) {
+                        form.chooseBackup()
+                    }
+                    Hint("选择自己的 1.0 工程 ZIP 或安装包 APK。文件仅在本机读取，不会上传。")
+                    if (form.backupError.isNotBlank()) Hint(form.backupError, palette.red)
+                }
+            }
             Panel {
-                Input("内部连接令牌", form.token, "仅存入本机安全凭据库", secure = true) { form.token = it }
+                if (form.backupHasToken) Line("内部连接令牌", "来自 1.0 备份")
+                else Input("内部连接令牌", form.token, "仅存入本机安全凭据库", secure = true) { form.token = it }
                 Rule()
-                Input("账本首页或交易库链接", form.link, "可留空，或粘贴链接、ID") { form.link = it }
+                if (form.backupHasDatabase) {
+                    Line("交易库", "来自 1.0 备份")
+                    Rule()
+                    Line("改填账本链接") { form.editBackupLink() }
+                } else Input("账本首页或交易库链接", form.link, "可留空，或粘贴链接、ID") { form.link = it }
             }
             Gap()
             if (form.sources.isNotEmpty()) {
@@ -418,18 +459,15 @@ private fun LegacySheet() {
                 }
                 Gap()
             }
-            if (form.token.isBlank())
-                TextAction("打开 Notion 开发者门户") { s.host.openNotionConnections() }
-            val find = form.sources.isEmpty() && form.link.isBlank()
+            if (!form.hasToken) TextAction("打开 Notion 开发者门户") { s.host.openNotionConnections() }
+            val find = form.sources.isEmpty() && !form.hasDatabase
             Action(
                 if (find) "查找已授权的旧库" else "只读检查",
-                enabled =
-                    form.token.isNotBlank() &&
-                        (form.sources.isEmpty() || form.selected.isNotEmpty()),
+                enabled = form.hasToken && (form.sources.isEmpty() || form.selected.isNotEmpty()),
             ) {
                 form.inspect()
             }
-            if (!find) TextAction("查找已授权的旧库", enabled = form.token.isNotBlank()) { form.search() }
+            if (!find) TextAction("查找已授权的旧库", enabled = form.hasToken) { form.search() }
             Hint("仅显示已授权的明细库。若缺少部分来源，请在 Notion 给原始明细库添加连接。关联视图无需修改。")
         } else {
             Section("只读检查结果")

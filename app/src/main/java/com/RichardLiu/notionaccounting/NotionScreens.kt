@@ -145,22 +145,68 @@ private fun GlassPage.copyDatabase(database: String) {
     }
 }
 
+private fun GlassPage.connectionStatus(items: List<Pair<String, String>>) {
+    group {
+        items.forEach { (label, value) ->
+            line(label, value, tone = if (value == "未找到") "secondary" else "green")
+        }
+    }
+}
+
+private fun GlassPage.backupPreview(form: LegacyAccess) {
+    onBack { form.cancelBackup() }
+    val offer = form.backupOffer
+    if (offer == null) {
+        title = "读取 1.0 备份"
+        hint("正在本机读取 1.0 备份…", "blue")
+        line("取消", tone = "blue", plain = true) { form.cancelBackup() }
+        return
+    }
+    title = "1.0 备份预览"
+    section("离线检查结果")
+    connectionStatus(offer.status)
+    hint(form.backupPreviewHint)
+    if (offer.usable) action("确认填入") { form.confirmBackup() }
+    action("取消", "secondary") { form.cancelBackup() }
+}
+
 private fun GlassPage.recoverScreen() {
     val form = remember("old") { LegacyAccess(s) }
+    // Keep the offline preview separate from editable fields and all network actions.
+    if (form.readingBackup || form.backupOffer != null) return backupPreview(form)
     val history = form.preview
     progress()
     if (s.busy) return
     if (history == null) {
-        section("本机旧版配置")
-        group {
-            form.status.forEach { (label, value) ->
-                line(label, value, tone = if (value == "未找到") "secondary" else "green")
+        if (!form.backupApplied) {
+            section("本机旧版配置")
+            connectionStatus(form.status)
+        }
+        if (form.canPickBackup && !form.backupApplied) {
+            line(
+                "从 1.0 备份读取",
+                detail = "选择工程 ZIP 或 app-debug.apk，先在本机离线预览",
+                icon = "Folder",
+                tone = "blue",
+            ) {
+                form.chooseBackup()
             }
+            if (form.backupError.isNotBlank()) hint(form.backupError, "red")
         }
         hint(form.setupHint)
+        if (form.backupApplied) section("来自 1.0 备份")
         group {
-            input("内部连接令牌", form.token, "仅保存在本机", "secure") { form.token = it }
-            input("账本首页或交易库链接", form.link, "可留空，或粘贴链接、ID") { form.link = it }
+            // A secure input still passes its value to the Android editor. Imported credentials
+            // stay in LegacyAccess and are represented only by non-editable status labels.
+            if (form.backupHasToken) line("内部连接令牌", "已填入", tone = "green")
+            else input("内部连接令牌", form.token, "仅保存在本机", "secure") { form.token = it }
+            if (form.backupHasDatabase)
+                line("改填账本链接", "交易库已填入", icon = "Link", tone = "blue") {
+                    form.editBackupLink()
+                }
+            else input("账本首页或交易库链接", form.link, "可留空，或粘贴链接、ID") { form.link = it }
+            if (form.backupApplied)
+                line("撤销填入", icon = "Return", tone = "blue", plain = true) { form.undoBackup() }
         }
         if (form.sources.isNotEmpty()) {
             section("选择要只读接入的明细库")
@@ -176,17 +222,20 @@ private fun GlassPage.recoverScreen() {
                 }
             }
         }
-        if (form.token.isBlank())
+        if (!form.hasToken)
             line("打开 Notion 开发者门户", icon = "Link", tone = "blue") {
                 s.host.openNotionConnections()
             }
-        val search = form.sources.isEmpty() && form.link.isBlank()
-        if (!search) action("查找已授权的旧库", "secondary", form.token.isNotBlank()) { form.search() }
+        val search = form.sources.isEmpty() && !form.hasDatabase
+        // Never reuse a preview button's event key for a network request on the next frame.
+        if (!search)
+            line("查找已授权的旧库", icon = "Search", tone = "blue", enabled = form.hasToken) {
+                form.search()
+            }
         hint("若只找到一个明细库，请检查原始支出和收入库是否都已向这个连接授权。")
         sticky(
             if (search) "查找已授权的旧库" else "只读检查",
-            enabled =
-                form.token.isNotBlank() && (form.sources.isEmpty() || form.selected.isNotEmpty()),
+            enabled = form.hasToken && (form.sources.isEmpty() || form.selected.isNotEmpty()),
         ) {
             form.inspect()
         }

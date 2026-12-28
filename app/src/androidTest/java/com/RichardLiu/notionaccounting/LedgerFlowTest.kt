@@ -2,7 +2,9 @@ package com.RichardLiu.notionaccounting
 
 import accounting.androidStore
 import accounting.model.*
+import accounting.ui.LegacyAccess
 import accounting.ui.Reminder
+import accounting.ui.V1Connection
 import android.app.Application
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
@@ -29,6 +31,10 @@ class LedgerFlowTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val file = "test-${UUID.randomUUID()}.db"
     private val oldToken = "synthetic-${UUID.randomUUID()}"
+    private val importedToken = "synthetic-backup-${UUID.randomUUID()}"
+    private val importedDatabase = UUID.randomUUID().toString().replace("-", "")
+    private var pendingV1: LegacyAccess? = null
+    private var secretWrites = 0
     private lateinit var model: MobileModel
     private lateinit var presenter: GlassPresenter
     private var backup: String? = null
@@ -52,7 +58,14 @@ class LedgerFlowTest {
 
                     override fun secret(slot: String) = oldToken.takeIf { slot == "v1" }
 
-                    override fun saveSecret(slot: String, value: String) = false
+                    override fun saveSecret(slot: String, value: String): Boolean {
+                        secretWrites++
+                        return false
+                    }
+
+                    override fun pickV1Backup(form: LegacyAccess) {
+                        pendingV1 = form
+                    }
 
                     override fun finishLegacyMigration(token: String) =
                         error("Unexpected migration")
@@ -321,6 +334,121 @@ class LedgerFlowTest {
         }
         back()
         assertTrue(main { model.session.legacyLink == null && model.secret("v1") == oldToken })
+    }
+
+    private fun previewV1(
+        offer: V1Connection? = V1Connection(importedToken, importedDatabase, false, true),
+        error: String = "",
+    ) {
+        tap("从 1.0 备份读取")
+        main {
+            val pending = requireNotNull(pendingV1)
+            pendingV1 = null
+            assertTrue(pending.readingBackup)
+            val reading = presenter.render()
+            assertTrue(reading.inputs.isEmpty())
+            assertNotNull(reading.back)
+            assertEquals(
+                listOf("取消"),
+                reading.rows.filter { it[1] in reading.events }.map { it[2] },
+            )
+            pending.receiveBackup(offer, error)
+            assertTrue(reading.events.keys.intersect(presenter.render().events.keys).isEmpty())
+        }
+        assertV1RemainsLocal()
+    }
+
+    private fun assertV1RemainsLocal() = main {
+        val page = presenter.render()
+        val frame = presenter.frame(page)
+        for (value in listOf(importedToken, importedDatabase)) {
+            assertTrue(frame.none { row -> row.any { value in it } })
+            assertTrue(page.inputs.values.none { value in it })
+        }
+        assertFalse(model.session.busy)
+        assertTrue(model.session.lastError.isBlank())
+        assertTrue(model.session.drafts.isEmpty())
+        assertNull(model.session.legacyLink)
+        assertEquals(0, secretWrites)
+    }
+
+    @Test
+    fun legacyBackupPreviewIsPrivateAndCancellable() {
+        tab(3)
+        tap("Notion 同步")
+        tap("只读接入旧库")
+        val before = main { presenter.render().inputs.toMap() }
+        previewV1()
+        main {
+            val page = presenter.render()
+            assertTrue(page.inputs.isEmpty())
+            assertEquals(
+                listOf("连接令牌" to "已找到", "交易库" to "已找到", "周度总结" to "未找到", "月度总结" to "已找到"),
+                page.rows.filter { it[0] == "line" }.map { it[2] to it[3] },
+            )
+            assertEquals(
+                setOf("确认填入", "取消"),
+                page.rows.filter { it[1] in page.events }.map { it[2] }.toSet(),
+            )
+        }
+        tap("取消")
+        assertEquals(before, main { presenter.render().inputs.toMap() })
+        previewV1()
+        back()
+        assertTrue(has("从 1.0 备份读取"))
+        assertEquals(before, main { presenter.render().inputs.toMap() })
+        assertV1RemainsLocal()
+    }
+
+    @Test
+    fun legacyBackupCanBeAppliedEditedAndUndoneOffline() {
+        tap("恢复旧版 Notion 配置")
+        field("账本首页或交易库链接", "https://example.org/prior")
+        val before = main { presenter.render().inputs.toMap() }
+        previewV1()
+        val previewEvents = main { presenter.render().events.keys.toSet() }
+        tap("确认填入")
+        assertTrue(has("来自 1.0 备份"))
+        main {
+            val page = presenter.render()
+            assertTrue(page.inputs.isEmpty())
+            assertTrue(previewEvents.intersect(page.events.keys).isEmpty())
+            assertTrue(page.rows.any { it[2] == "只读检查" && it[1] in page.events })
+        }
+        assertV1RemainsLocal()
+        tap("改填账本链接")
+        val other = "https://example.org/changed"
+        field("账本首页或交易库链接", other)
+        assertEquals(listOf(other), main { presenter.render().inputs.values.toList() })
+        assertV1RemainsLocal()
+        tap("撤销填入")
+        assertEquals(before, main { presenter.render().inputs.toMap() })
+        assertTrue(has("从 1.0 备份读取"))
+        assertV1RemainsLocal()
+    }
+
+    @Test
+    fun legacyBackupReadFailureKeepsManualRecovery() {
+        tap("恢复旧版 Notion 配置")
+        field("内部连接令牌", "")
+        previewV1(null, "无法读取所选备份")
+        assertTrue(has("无法读取所选备份"))
+        assertTrue(has("打开 Notion 开发者门户"))
+        previewV1(V1Connection("", "", true, false))
+        assertFalse(has("确认填入"))
+        tap("取消")
+        previewV1(V1Connection("", importedDatabase, false, false))
+        tap("确认填入")
+        assertTrue(has("打开 Notion 开发者门户"))
+        main {
+            val page = presenter.render()
+            assertTrue(page.rows.any { it[2] == "只读检查" && it[1] !in page.events })
+        }
+        field("内部连接令牌", oldToken)
+        assertV1RemainsLocal()
+        tap("撤销填入")
+        assertTrue(has("查找已授权的旧库"))
+        assertTrue(main { presenter.render().inputs.values.all { it.isEmpty() } })
     }
 
     @Test

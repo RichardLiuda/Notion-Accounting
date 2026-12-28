@@ -18,7 +18,8 @@ import kotlinx.serialization.json.*
 /** The host and all files are disposable. No network connection or platform credential is used. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReplacementTest {
-    private class TestHost : MobileHost {
+    private open class TestHost : MobileHost {
+        var writes = 0
         val credentials = mutableMapOf<String, String>()
         val loaded = CompletableDeferred<Unit>()
         var oldKeyRemoved = false
@@ -34,6 +35,7 @@ class ReplacementTest {
         override fun secret(slot: String) = credentials[slot]?.takeUnless { it == unreadable }
 
         override fun saveSecret(slot: String, value: String): Boolean {
+            writes++
             if (value.isEmpty()) credentials.remove(slot) else credentials[slot] = value
             return true
         }
@@ -63,14 +65,33 @@ class ReplacementTest {
         override fun alerts(values: List<Reminder>, requestPermission: Boolean) = Unit
     }
 
+    private class PickerHost : TestHost(), LegacyBackupHost {
+        var request: LegacyAccess? = null
+        var requests = 0
+        var cancellations = 0
+        var fail = false
+
+        override fun pickV1Backup(form: LegacyAccess) {
+            if (fail) error("private-detail")
+            request = form
+            requests++
+        }
+
+        override fun cancelV1Backup(form: LegacyAccess) {
+            assertSame(request, form)
+            cancellations++
+        }
+    }
+
     private fun exercise(
         configure: TestHost.() -> Unit = {},
+        host: TestHost = TestHost(),
         block: suspend (TestHost, LedgerSession, String) -> Unit,
     ) = runBlocking {
         val folder = createTempDirectory().toFile()
         val file = folder.resolve("test.db").absolutePath
         Dispatchers.setMain(Dispatchers.Unconfined)
-        val host = TestHost().apply(configure)
+        host.configure()
         val session = LedgerSession(host, openDatabase(Room.databaseBuilder<LedgerDatabase>(file)))
         try {
             withTimeout(8000) { host.loaded.await() }
@@ -85,6 +106,222 @@ class ReplacementTest {
     private fun sql(path: String, statement: String) {
         BundledSQLiteDriver().open(path).use { db -> db.prepare(statement).use { it.step() } }
     }
+
+    @Test
+    fun v1ScanIsOptionalAndReportsPresenceOnly() {
+        val offer = V1Connection("sample-key", "sample-db", week = false, month = true)
+        assertTrue(offer.found && offer.usable && offer.hasToken && offer.hasDatabase)
+        assertEquals(
+            listOf(
+                "连接令牌" to "已找到",
+                "交易库" to "已找到",
+                "周度总结" to "未找到",
+                "月度总结" to "已找到",
+            ),
+            offer.status,
+        )
+        assertFalse(offer.toString().contains("sample"))
+        assertFalse(offer.status.toString().contains("sample"))
+        val empty = V1Connection(" ", "   ", week = false, month = false)
+        assertFalse(empty.found || empty.usable)
+        exercise { _, s, _ ->
+            val form = LegacyAccess(s)
+            assertFalse(form.canPickBackup)
+            form.chooseBackup()
+            form.receiveBackup(offer)
+            assertFalse(form.readingBackup)
+            assertNull(form.backupOffer)
+            assertFalse(form.hasToken || form.hasDatabase)
+        }
+    }
+
+    @Test
+    fun v1CancellationErrorsAndLateResultsLeaveTheFormUntouched() {
+        val picker = PickerHost()
+        exercise(host = picker) { _, s, _ ->
+            val form = LegacyAccess(s)
+            form.token = "manual-input"
+            form.link = "manual-dashboard"
+            val offer = V1Connection("sample-key", "sample-db", true, true)
+            form.chooseBackup()
+            form.chooseBackup()
+            assertTrue(form.readingBackup)
+            assertSame(form, picker.request)
+            assertEquals(1, picker.requests)
+            form.receiveBackup(null)
+            assertFalse(form.readingBackup)
+            assertNull(form.backupOffer)
+            assertTrue(form.backupError.isBlank())
+            form.chooseBackup()
+            form.cancelBackup()
+            assertEquals(1, picker.cancellations)
+            form.receiveBackup(offer)
+            assertNull(form.backupOffer)
+            form.chooseBackup()
+            form.receiveBackup(offer)
+            form.cancelBackup()
+            assertEquals(1, picker.cancellations)
+            form.confirmBackup()
+            assertFalse(form.backupApplied)
+            form.chooseBackup()
+            form.receiveBackup(null, "无法读取备份")
+            assertEquals("无法读取备份", form.backupError)
+            picker.fail = true
+            form.chooseBackup()
+            assertFalse(form.readingBackup)
+            assertTrue(form.backupError.isNotBlank())
+            assertFalse(form.backupError.contains("private-detail"))
+            assertEquals("manual-input", form.token)
+            assertEquals("manual-dashboard", form.link)
+            assertFalse(s.busy || s.saving)
+            assertEquals(0, picker.writes)
+            assertNull(s.store.option("legacy"))
+            assertTrue(s.drafts.isEmpty())
+        }
+    }
+
+    @Test
+    fun v1ConfirmationAndUndoAreLocalAndNeverExposeImportedFields() {
+        val picker = PickerHost()
+        exercise(
+            {
+                credentials["v1"] = "device-key"
+                database = "device-source"
+            },
+            host = picker,
+        ) { host, s, _ ->
+            val before = s.current
+            val form = LegacyAccess(s)
+            val offer = V1Connection("picked-key", "picked-db", false, false)
+            form.token = "manual-key"
+            form.link = "manual-dashboard"
+            form.chooseBackup()
+            form.receiveBackup(offer)
+            assertSame(offer, form.backupOffer)
+            assertContains(form.backupPreviewHint, "本次填写")
+            assertFalse(form.backupPreviewHint.contains("picked"))
+            assertEquals("manual-key", form.token)
+            assertEquals("manual-dashboard", form.link)
+            assertFalse(form.backupApplied)
+            assertFalse(s.busy || s.saving)
+            assertNull(s.store.option("legacy"))
+            assertEquals(0, picker.writes)
+
+            form.confirmBackup()
+            assertEquals(0, picker.cancellations)
+            assertTrue(form.backupApplied && form.backupHasToken && form.backupHasDatabase)
+            assertNull(form.backupOffer)
+            assertTrue(form.hasToken && form.hasDatabase)
+            assertTrue(form.token.isEmpty() && form.link.isEmpty())
+            assertFalse(form.setupHint.contains("picked"))
+            form.chooseBackup()
+            assertEquals(1, picker.requests)
+            form.editBackupLink()
+            assertFalse(form.backupHasDatabase || form.hasDatabase)
+            assertTrue(form.backupHasToken && form.hasToken)
+            form.link = "changed-dashboard"
+            assertTrue(form.hasDatabase)
+            assertEquals("changed-dashboard", form.link)
+            assertTrue(form.token.isEmpty())
+            assertFalse(s.busy || s.saving)
+            assertTrue(s.progress.isEmpty())
+            assertSame(before, s.current)
+            assertTrue(s.drafts.isEmpty())
+            assertNull(s.legacyLink)
+            assertNull(s.store.option("legacy"))
+            assertNull(s.store.option("legacy_recovery"))
+            assertEquals(0, picker.writes)
+            assertEquals(mapOf("v1" to "device-key"), host.credentials)
+            assertFalse(host.oldKeyRemoved)
+            assertEquals("device-key", LegacyAccess(s).token)
+            assertEquals("device-source", LegacyAccess(s).link)
+
+            form.undoBackup()
+            assertFalse(form.backupApplied || form.backupHasToken || form.backupHasDatabase)
+            assertEquals("manual-key", form.token)
+            assertEquals("manual-dashboard", form.link)
+            assertEquals(0, picker.writes)
+            assertEquals(before.documents, s.store.load().documents)
+        }
+    }
+
+    @Test
+    fun v1PartialFileCanBeCompletedManuallyAndSummariesAloneCannotBeApplied() =
+        exercise(host = PickerHost()) { _, s, _ ->
+            val form = LegacyAccess(s)
+            fun preview(key: String = "", source: String = "", week: Boolean = false) {
+                form.chooseBackup()
+                form.receiveBackup(V1Connection(key, source, week, false))
+            }
+            preview(week = true)
+            assertTrue(requireNotNull(form.backupOffer).found)
+            assertFalse(requireNotNull(form.backupOffer).usable)
+            assertContains(form.backupPreviewHint, "总结")
+            form.confirmBackup()
+            assertFalse(form.backupApplied)
+            form.cancelBackup()
+            preview(source = "db-only")
+            assertContains(form.backupPreviewHint, "手动填写令牌")
+            form.confirmBackup()
+            assertFalse(form.hasToken)
+            assertTrue(form.hasDatabase)
+            form.token = "entered-later"
+            assertTrue(form.hasToken)
+            assertFalse(form.backupHasToken)
+            form.undoBackup()
+            assertFalse(form.hasToken || form.hasDatabase)
+
+            form.link = "dashboard"
+            preview(key = "key-only")
+            assertContains(form.backupPreviewHint, "保留当前交易库链接")
+            form.confirmBackup()
+            assertTrue(form.backupHasToken && form.hasToken)
+            assertFalse(form.backupHasDatabase)
+            assertEquals("dashboard", form.link)
+            form.undoBackup()
+            assertEquals("dashboard", form.link)
+            assertFalse(form.hasToken)
+            assertNull(s.store.option("legacy"))
+            assertTrue(s.drafts.isEmpty())
+        }
+
+    @Test
+    fun v1UndoRestoresPriorSourceChoicesAndIgnoresFilesFromAnotherBook() =
+        exercise(host = PickerHost()) { host, s, _ ->
+            val link =
+                LegacyLink(
+                    "expenses",
+                    emptyMap(),
+                    "支出明细",
+                    Direction.EXPENSE,
+                    listOf(LegacySource("income", emptyMap(), "收入明细", Direction.INCOME)),
+                )
+            s.includeLegacy(LegacyPreview(link, emptyList(), emptyMap()), "existing-key")
+            s.replaceBook(Book.new())
+            val recovery = s.store.option("legacy_recovery")
+            val writes = host.writes
+            val form = LegacyAccess(s)
+            form.toggle("income")
+            val choices = form.sources
+            val offer = V1Connection("sample-key", "sample-db", false, false)
+            form.chooseBackup()
+            form.receiveBackup(offer)
+            form.confirmBackup()
+            assertTrue(form.selected.isEmpty() && form.sources.isEmpty())
+            form.undoBackup()
+            assertEquals(choices, form.sources)
+            assertEquals(setOf("expenses"), form.selected)
+            assertEquals("existing-key", form.token)
+            assertEquals(writes, host.writes)
+            assertEquals(recovery, s.store.option("legacy_recovery"))
+
+            form.chooseBackup()
+            s.demoMode(true)
+            form.receiveBackup(offer)
+            assertFalse(form.canPickBackup || form.readingBackup)
+            assertNull(form.backupOffer)
+            assertFalse(form.backupApplied)
+        }
 
     @Test
     fun quickEntryOnlyClearsOnCommitAndCannotLeakIntoAnotherBook() = exercise { _, s, path ->

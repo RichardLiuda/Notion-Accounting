@@ -31,8 +31,8 @@ android {
         minSdk = 26
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 5
-        versionName = "2.2.0"
+        versionCode = 6
+        versionName = "2.2.1"
         ndk {
             abiFilters += providers.gradleProperty("ledgerAbis")
                 .getOrElse("arm64-v8a,armeabi-v7a,x86_64,x86")
@@ -89,6 +89,8 @@ tasks.configureEach {
 
 dependencies {
     implementation(project(":shared"))
+    // Inspect only the signed v1 app's BuildConfig metadata. Never load code from a backup.
+    implementation("com.android.tools.smali:smali-dexlib2:3.0.10")
     implementation("org.jetbrains.kotlinx:kotlinx-datetime:0.7.1")
     implementation("androidx.activity:activity-ktx:1.13.1")
     implementation("androidx.core:core-ktx:1.19.1")
