@@ -1,19 +1,20 @@
 package com.RichardLiu.notionaccounting
 
 import android.app.Activity
-import android.app.PendingIntent
 import android.app.StatusBarManager
 import android.content.ComponentName
-import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import android.view.WindowManager
+import android.widget.Toast
 import androidx.annotation.StringRes
-import androidx.core.service.quicksettings.PendingIntentActivityWrapper
-import androidx.core.service.quicksettings.TileServiceCompat
 
 class QuickEntryTileService : TileService() {
+    private var active: QuickEntryDialog? = null
+    private var destroyed = false
+
     override fun onStartListening() {
         super.onStartListening()
         qsTile?.apply {
@@ -30,10 +31,42 @@ class QuickEntryTileService : TileService() {
     }
 
     private fun openQuickEntry() {
-        val intent = quickEntryIntent(this).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val action =
-            PendingIntentActivityWrapper(this, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT, false)
-        TileServiceCompat.startActivityAndCollapse(this, action)
+        if (destroyed || isLocked || active?.isShowing == true) return
+        val dialog = QuickEntryDialog(application)
+        active = dialog
+        dialog.setOnDismissListener {
+            if (active === dialog) active = null
+        }
+        try {
+            // SystemUI supplies the temporary window token. This leaves the current task
+            // resumed and does not require permission to draw over other applications.
+            showDialog(dialog)
+        } catch (error: RuntimeException) {
+            dialog.release()
+            active = null
+            if (
+                error !is WindowManager.BadTokenException &&
+                    error !is WindowManager.InvalidDisplayException &&
+                    error !is SecurityException
+            )
+                throw error
+            Toast.makeText(applicationContext, "无法显示快捷记账，请重新点按磁贴", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onTileRemoved() {
+        active?.dismiss()
+        TileDraftStore(application).clear()
+        super.onTileRemoved()
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+        // A QS window cannot keep an unbound process interactive. Hand back the
+        // window before Android freezes the process. User cancellation never comes here.
+        active?.interruptEntry()
+        active = null
+        super.onDestroy()
     }
 }
 

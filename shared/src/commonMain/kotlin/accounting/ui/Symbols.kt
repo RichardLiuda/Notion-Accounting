@@ -29,6 +29,7 @@ enum class Symbol(val path: String) {
     ),
     Plus("M5 12 H19 M12 5 V19"),
     Close("M6 6 L18 18 M6 18 L18 6"),
+    Backspace("M9 5 H21 V19 H9 L2 12 Z M12 9 L18 15 M12 15 L18 9"),
     Check("M4 12 L9.5 17.5 L20 6"),
     Right("M9 5 L16 12 L9 19"),
     Left("M15 5 L8 12 L15 19"),

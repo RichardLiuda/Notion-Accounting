@@ -4,6 +4,7 @@ import accounting.androidStore
 import accounting.model.*
 import accounting.model.Range
 import accounting.ui.LegacyAccess
+import accounting.ui.QuickCapture
 import accounting.ui.Reminder
 import accounting.ui.V1Connection
 import android.app.Application
@@ -13,6 +14,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
 import java.util.concurrent.FutureTask
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -161,6 +163,126 @@ class LedgerFlowTest {
     }
 
     private fun has(label: String) = main { presenter.render().rows.any { it[2] == label } }
+
+    @Test
+    fun tileKeepsMainDraftAndNavigationAndCommitsOnlyOnce() {
+        field("金额", "32.10")
+        field("备注（可选）", "未保存")
+        tab(3)
+        val original = snapshot()
+        val notices = mutableListOf<String>()
+        var cancellations = 0
+        val tile = TileEntry(model.session, { cancellations++ }) { notices += it }
+        val popup = GlassPresenter(model, tile)
+        val mainPage = main { presenter.render().surfaceId }
+        main {
+            val sheet = popup.render()
+            val rows = popup.frame(sheet)
+            assertEquals("quickTile", sheet.route)
+            assertTrue(rows.first()[7].contains("popup"))
+            assertEquals(1, sheet.inputs.size)
+            assertEquals("", tile.form.amount)
+            val keypad = rows.single { it[0] == "keypad" }
+            val tap = sheet.events.getValue(keypad[1])
+            tap("-1")
+            tap("12")
+            assertEquals("", tile.form.amount)
+            listOf("1", "8", ".", "8", "6", "7").forEach {
+                tap(keypad.drop(9).indexOf(it).toString())
+            }
+            assertEquals("18.867", tile.form.amount)
+            assertFalse(tile.form.ready)
+            assertTrue(tile.amountError.isNotBlank())
+            tile.submit()
+            assertFalse(model.session.saving)
+            tap("11")
+            tile.form.expense = false
+            tile.form.note = "  小窗  "
+            tile.submit()
+            tile.submit()
+        }
+        settled { tile.submitted }
+        main {
+            tile.submit()
+            assertEquals(1, notices.size)
+            assertEquals(0, cancellations)
+            assertEquals(3, model.tab)
+            assertEquals(mainPage, presenter.render().surfaceId)
+            assertEquals("32.10", model.session.quick.amount)
+            assertEquals("未保存", model.session.quick.note)
+            assertNull(model.session.editedEntry)
+        }
+        val saved = snapshot().entries.single()
+        assertEquals(Direction.INCOME, saved.direction)
+        assertEquals(1886L, saved.minor)
+        assertEquals("小窗", saved.note)
+        assertEquals(today(original.settings.zone), saved.date)
+    }
+
+    @Test
+    fun cancellingTileAndItsPickerLeavesTheOpenEditorAndLedgerAlone() {
+        val yen = Account(name = "日元", currency = "JPY")
+        main { model.session.save(close = false) { it.edit(yen) } }
+        settled { yen in model.session.current.activeAccounts }
+        val before = snapshot()
+        main {
+            model.open("add", "详细记账", true)
+            val editor = presenter.render()
+            var closed = 0
+            val tile = TileEntry(model.session, { closed++ }) { fail("Unexpected save") }
+            val popup = GlassPresenter(model, tile)
+            val sheet = popup.render()
+            val row = sheet.rows.single { it[0] == "category" }
+            sheet.events.getValue(row[1])("")
+            val choice = popup.render()
+            assertTrue(choice.overlayVisible)
+            requireNotNull(choice.back).invoke()
+            assertEquals(0, closed)
+            assertFalse(popup.render().overlayVisible)
+            tile.form.selectedAccount = before.activeAccounts.first { it.currency == "CNY" }.id
+            tile.press(".")
+            tile.press("1")
+            assertEquals("0.1", tile.form.amount)
+            val list = popup.render()
+            list.events.getValue(list.rows.single { it[2] == "账户" }[1])("")
+            val picker = popup.render()
+            picker.events.getValue(picker.rows.single { it[2].startsWith("日元") }[1])("")
+            assertEquals(yen.id, tile.form.account.id)
+            assertEquals("清空", tile.keys[9])
+            assertFalse(tile.form.ready)
+            tile.press("清空")
+            tile.press("5")
+            assertTrue(tile.form.ready)
+            requireNotNull(popup.render().back).invoke()
+            assertEquals(1, closed)
+            assertEquals(editor.surfaceId, presenter.render().surfaceId)
+            assertEquals("add", model.modal?.route)
+            assertSame(before, model.session.current)
+        }
+    }
+
+    @Test
+    fun confirmationKeepsTheUnderlyingFrameAndRejectsStaleActions() {
+        tab(3)
+        val before = main { presenter.render().surfaceId }
+        tap("体验示例账本")
+        main {
+            val page = presenter.render()
+            val rows = presenter.frame(page)
+            assertEquals("settings", rows.first()[1])
+            assertEquals("0", rows.first()[10])
+            assertTrue(rows.any { it[2] == "液态玻璃" })
+            val alert = rows.last()
+            assertEquals("alert", alert[0])
+            assertEquals("打开示例账本？", alert[2])
+            assertEquals("打开", alert[4])
+            assertEquals("取消", alert[11])
+            page.events.getValue(alert[10])("")
+            page.events.getValue(alert[9])("")
+            assertFalse(model.session.demo)
+            assertEquals(before, presenter.render().surfaceId)
+        }
+    }
 
     @Test
     fun glassSettingTracksTheActiveRendererAndPermitsRetry() {
@@ -823,6 +945,57 @@ class LedgerFlowTest {
         tap("替换")
         assertEquals(2, snapshot().entries.size)
         assertEquals(4014L, snapshot().entries.sumOf { it.minor })
+    }
+
+    @Test
+    fun interruptedTileDraftIsLocalSingleUseAndScopedToTheOriginalAccount() {
+        val slot = "tile-test-${UUID.randomUUID()}"
+        val drafts = TileDraftStore(app, slot)
+        val sealed = CredentialStore.forTile(app)
+        val before = snapshot()
+        try {
+            main {
+                val session = model.session
+                session.quick.amount = "32.10"
+                val original = TileEntry(session, {}) { fail("Unexpected write") }
+                original.form.apply {
+                    expense = false
+                    category = tags.last()
+                    amount = "12.30"
+                    note = "temporary test memo"
+                }
+                original.interrupt(drafts)
+                assertNull(CredentialStore(app).get(slot))
+                val saved = requireNotNull(sealed.get(slot))
+                val restored = TileEntry(session, {}, TileDraftStore(app, slot)) {
+                    fail("Restoring must not post a transaction")
+                }
+                assertTrue(restored.title.contains("已恢复"))
+                assertFalse(restored.form.expense)
+                assertEquals(original.form.category, restored.form.category)
+                assertEquals(original.form.account.id, restored.form.account.id)
+                assertEquals("12.30", restored.form.amount)
+                assertEquals("temporary test memo", restored.form.note)
+                assertNull(sealed.get(slot))
+                assertFalse(drafts.restore(session, QuickCapture(session)))
+                restored.interrupt(drafts)
+                assertTrue(drafts.restore(session, QuickCapture(session)))
+                for (field in listOf("book", "currency", "account", "category")) {
+                    assertTrue(sealed.save(slot, JSONObject(saved).put(field, "missing").toString()))
+                    val blank = QuickCapture(session)
+                    assertFalse(drafts.restore(session, blank))
+                    assertEquals("", blank.amount)
+                    assertNull(sealed.get(slot))
+                }
+                assertTrue(drafts.save(session, restored.form, 0L))
+                assertFalse(drafts.restore(session, QuickCapture(session), 30 * 60_000L))
+                assertNull(sealed.get(slot))
+                assertEquals("32.10", session.quick.amount)
+                assertSame(before, session.current)
+            }
+        } finally {
+            drafts.clear()
+        }
     }
 
     @Test

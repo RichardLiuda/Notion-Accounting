@@ -20,8 +20,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Route the tile to the existing ledger task. No public deep link or
-             second database connection is needed to open quick entry. -->
+        <!-- Private payment-notification target. The Quick Settings tile opens its own
+             system dialog and never starts this activity. -->
         <activity-alias android:name=".QuickEntry"
                         android:targetActivity=".MainActivity"
                         android:exported="false" />

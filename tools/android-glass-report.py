@@ -7,7 +7,7 @@ import statistics
 import sys
 
 PAGES = frozenset(
-    "start quick book report settings accounts plans config restore categories deleted entry "
+    "start quick quickTile book report settings accounts plans config restore categories deleted entry "
     "add edit post refund transfer search filter newAccount account pocket rate rates newPlan "
     "plan receive range reportDay reportMonth reportTag reportList sync connect legacyReview "
     "resolve claim paymentAlerts other".split()

@@ -41,7 +41,7 @@ struct Style {
     std::shared_ptr<Glyphs> glyphs;
     Event send;
     double scale = 1;
-    bool dark = false, contrast = false, reduced = false, quick = false;
+    bool dark = false, contrast = false, reduced = false, quick = false, popup = false;
 
     double type(double points) const { return std::round(points * scale * 2) / 2; }
 
@@ -284,7 +284,7 @@ inline bool quickLine(const Row &r, const Style &s) {
 }
 
 inline double amountSize(const Style &s) {
-    return std::min(56., s.type(46));
+    return s.popup ? std::min(44., s.type(38)) : std::min(56., s.type(46));
 }
 
 inline bool arrow(const Row &r) {
@@ -304,16 +304,18 @@ inline Cell measure(const Row &r, const Style &s, double w) {
         m.height = std::clamp(r.index(), 0, 120);
     else if (r.kind == "direction" || r.kind == "segment")
         m.height = 46;
-    else if (r.kind == "input" && r.has("amount")) {
+    else if (r.kind == "keypad")
+        m.height = 4 * 46 + 3 * 6;
+    else if ((r.kind == "input" || r.kind == "readout") && r.has("amount")) {
         m.leading = m.trailing = 6;
         m.titleHeight = std::ceil(s.type(15) * 1.45);
         m.valueHeight = std::ceil(amountSize(s) * 1.37);
-        m.height = m.titleHeight + m.valueHeight + 37;
+        m.height = m.titleHeight + m.valueHeight + (s.popup ? 6 : 37);
     } else if (quickLine(r, s)) {
         m.leading = 17;
         m.trailing = r.kind == "category" ? 41 : 17;
         m.valueHeight = std::ceil(s.type(17) * 1.45) + 3;
-        m.height = std::max(53., m.valueHeight + 18);
+        m.height = std::max(s.popup ? 46. : 53., m.valueHeight + 18);
     } else if (r.kind == "input" || r.kind == "category") {
         m.leading = 17;
         m.trailing = r.kind == "category" ? 42 : 17;
@@ -341,7 +343,7 @@ inline Cell measure(const Row &r, const Style &s, double w) {
         m.detailHeight = height(r.detail, s.type(14), w - 40);
         m.height = 42 + m.titleHeight + m.valueHeight + m.detailHeight;
     } else if (r.kind == "action" || r.kind == "sticky") {
-        m.height = std::max(r.kind == "sticky" ? 55. : 49., s.type(17) * 1.5 + 18);
+        m.height = std::max(r.kind == "sticky" && !s.popup ? 55. : 49., s.type(17) * 1.5 + 18);
     } else if (r.kind == "calendar") {
         m.titleHeight = r.title.empty() ? 0 : 30;
         m.height = 44 + m.titleHeight;
@@ -484,12 +486,38 @@ inline void field(const ViewPtr &parent, const Style &s, const Row &r, const Cel
         value->setMinimumScaleFactor(.35);
     }
     value->setHidden(focused);
-    if (category) {
+    if (r.kind == "readout") {
+        row->setUserInteractionEnabled(false);
+        targets.push_back({r.key, {}, row});
+    } else if (category) {
         tap(row, s, r);
         targets.push_back({r.key, {}, row, {}, {}, value});
     } else {
         tap(row, s, r, {}, box);
         targets.push_back({r.key, {}, row, {}, box, value});
+    }
+}
+
+// The quick settings window owns its keypad. Only the optional memo invokes the system IME.
+inline void keypad(const ViewPtr &parent, const Style &s, const Row &r, double w, double h,
+                   std::vector<Target> &targets) {
+    const double width = (w - 16) / 3, height = (h - 18) / 4;
+    for (int i = 0; i < 12; ++i) {
+        auto key = std::make_shared<RowControl>();
+        key->setFrame({(i % 3) * (width + 8), (i / 3) * (height + 6), width, height});
+        parent->addSubview(key);
+        const Rect bounds{0, 0, width, height};
+        if (i < 9 || i == 10)
+            block(key, bounds, s.group(), 15);
+        if (i == 11)
+            glyph(s, key, "Backspace", {(width - 24) / 2, (height - 24) / 2, 24, 24}, s.primary());
+        else {
+            const double size = i == 9 && r.extras[i] != "." ? s.type(16) : s.type(24);
+            label(key, r.extras[i], bounds, std::min(size, 30.), s.primary(), FontWeight::Medium,
+                  TextAlignment::Center);
+        }
+        tap(key, s, r, std::to_string(i));
+        targets.push_back({r.key, std::to_string(i), key});
     }
 }
 
@@ -733,7 +761,9 @@ inline void line(const ViewPtr &parent, const Style &s, const Row &r, const Cell
 
 inline void build(const ViewPtr &parent, const Style &s, const Row &r, const Cell &m, double w,
                   std::vector<Target> &targets, bool focused) {
-    if (r.kind == "input" || r.kind == "category")
+    if (r.kind == "keypad" && r.extras.size() == 12)
+        return keypad(parent, s, r, w, m.height, targets);
+    if (r.kind == "input" || r.kind == "category" || r.kind == "readout")
         return field(parent, s, r, m, w, targets, focused);
     if (r.kind == "action" || r.kind == "sticky")
         return actionContent(parent, s, r, w, m.height, targets);

@@ -8,9 +8,12 @@
 
 截图取自模拟器，使用虚构账目。iPhone 和 Android 手机按竖屏设计。桌面端暂缓。
 
-### Android 2.2.6 快捷记账与付款提醒
+### Android 2.2.7 快捷记账与付款提醒
 
-- **下拉记一笔**　从「设置 → 快捷记账」添加系统磁贴。点它会进入原有的「添加交易」并打开数字键盘，保留已输入的金额和备注。旧版系统可从下拉面板的编辑区手动添加。
+- **下拉记一笔**　从「设置 → 快捷记账」添加磁贴。点磁贴后，记账小窗浮在当前应用上方。输入金额，选好分类、账户和收支方向，点记账按钮即可回到原应用。点关闭或窗外会丢弃小窗草稿，首页原有输入会保留。
+- **中断续填**　系统收回小窗时，未提交的输入会加密暂存在本机。30 分钟内再点磁贴可继续填写。快捷记账不会为此发送通知。
+- **原位确认**　使用液态玻璃时，放弃草稿、删除流水、切换账本和断开连接等操作由 UiUi 弹窗确认。点取消后可在原处继续编辑。
+- **返回时的底栏**　从「连接 Notion」返回时，底栏跟随页面实时绘制，修复了「添加」被浅色色块短暂遮挡的问题。可按[底栏检查步骤](docs/Android-玻璃切页诊断.md#检查返回动画中的底栏)复测。
 - **收到付款提醒后记账**　在「设置 → 付款提醒」主动开启，再分别允许发送通知和通知使用权。收到能识别的微信或支付宝人民币付款成功通知时，轻点系统提醒，核对金额、账户与分类，最后点「记一笔支出」。不会自动保存。
 - **隐私和覆盖范围**　默认关闭。系统通知使用权范围较广，应用仅匹配指定来源的成功通知，不读屏，不记录通知正文。只在付款页看到成功提示、没有通知或通知隐藏金额时，可直接用磁贴。详见[使用方式、限制和排查](docs/Android-快捷记账和付款提醒.md)。
 
@@ -97,7 +100,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 | 用途 | 构建方法 | 安装效果 |
 | --- | --- | --- |
-| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.2.6-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.2.7-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
 | 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion Accounting Preview」，数据独立 |
 | 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
 

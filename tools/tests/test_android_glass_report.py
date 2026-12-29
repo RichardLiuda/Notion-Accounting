@@ -58,6 +58,15 @@ class GlassReportTest(unittest.TestCase):
         self.assertEqual(rows[0]["page"], "paymentAlerts")
         self.assertNotIn("fakeReceipt", repr(rows))
 
+    def test_tile_does_not_leak_input_into_the_report(self):
+        rows = summarize([
+            "nav=7 stage=begin from=start page=quickTile amount=23.81 memo=privateNote",
+            "nav=7 stage=end firstUs=34850 reason=closed",
+        ])
+        self.assertEqual(rows[0]["page"], "quickTile")
+        self.assertNotIn("23.81", repr(rows))
+        self.assertNotIn("privateNote", repr(rows))
+
 
 if __name__ == "__main__":
     unittest.main()

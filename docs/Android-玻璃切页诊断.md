@@ -2,9 +2,25 @@
 
 适用于 Android 2.2.4 及以上版本。日志只写入 Android Logcat。应用不生成日志文件，也不上传日志。
 
-## 在 Android Studio 调试 2.2.6
+## 在 Android Studio 调试 2.2.7
 
-先读 [2.2.5 的真机对照数据](移动端验证.md#android-225-真机切页)。2.2.6 沿用相同计时点，付款提醒设置页在切页日志里标为 `paymentAlerts`。不要收集整机通知日志或用真实交易复现故障。
+先读 [2.2.5 的真机对照数据](移动端验证.md#android-225-真机切页)。付款提醒设置页在日志里标为 `paymentAlerts`，从控制中心打开的独立 UiUi 小窗标为 `quickTile`。它与主界面可能同时存在，按 `nav` 区分访问。不要收集整机通知日志或用真实交易复现故障。
+
+### 检查返回动画中的底栏
+
+在未连接 Notion、当月无流水的模拟器中，打开「记录 → 连接 Notion」，分别点左上角返回和按系统返回。2.2.6 上首个标签的加号和文字可能消失，点击区域和无障碍节点却仍然存在。仅检查导航状态、节点数量和帧耗时都会漏掉这个现象。
+
+短页面会复用底部控件的玻璃画面。导航移动的是整页，底栏子控件本身没有变化。页面还在屏幕外时生成的缓存可能缺少左侧图标和文字，之后父层移动不会触发底栏的更新监听。等导航结束才刷新，仍能看到一块空白跟着页面滑入。
+
+[页面控制器](../app/src/main/cpp/GlassLedger.cpp)在 `viewWillDisappear` 释放底栏离屏输出，在转场中随整页实时合成。只有 `viewDidAppear` 确认页面完全显示后，才允许在短页的纯色背景上重新缓存。取消侧滑时，仍被覆盖的页面也不保留这次过渡的图像。长列表继续实时折射。
+
+复测时，拖住返回手势，确认「添加」在滑入屏幕的过程中就能显示加号和文字。取消侧滑，再检查左上角返回和系统返回。录屏只保留底栏区域，用邻近的「统计」定位随页面移动的「添加」。比较图标和文字时排除按钮尚在屏幕外的帧，另行检查首帧可见的部分。不要用静止截图推断动画中间帧。
+
+[窗口测试](../app/src/androidTest/java/com/RichardLiu/notionaccounting/WindowFlowTest.kt)使用隔离空账本检查滑动中的图标和文字，回到原位后对比四个标签的像素并点按「添加」。[原生测试](../app/src/main/cpp/tests/LedgerSceneTests.cpp)逐帧检查进入和退出动画的合成路径，另检查侧滑取消、重新返回及静止后复用缓存。
+
+在 Android Studio 选择已启用 UiUi 的测试模拟器，单独运行 `WindowFlowTest.shortBookTabBarRecoversItsPixelsAfterSyncNavigation`。如果日志显示跳过，请确认模拟器具有 Vulkan 驱动并打开了液态玻璃。在 `checkInteractiveBack` 里，`dx` 表示底栏离最终位置还有多远。`ink` 比较同一区域内图标或文字的前景像素数。若位移为零，应先检查手势是否真正进入交互转场。
+
+### 选择调试进程
 
 选择 **Notion Accounting Dev**，在 Logcat 输入以下条件。若应用已运行，可在 Android Studio 选择 **Attach Debugger to Android Process** 并选中 `com.RichardLiu.notionaccounting.dev`。正式版与 Dev 数据独立，Dev 会显示自己的本机账本。
 

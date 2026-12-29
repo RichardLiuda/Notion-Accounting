@@ -79,9 +79,10 @@ internal class GlassPage(
     val route: String,
     var title: String,
     private val memory: GlassMemory,
+    private val activeOverlay: GlassOverlay? = memory.overlay,
 ) {
-    val overlayVisible = memory.overlay != null
-    val surfaceId = memory.overlay?.surfaceId ?: memory.surfaceId
+    val overlayVisible = activeOverlay != null
+    val surfaceId = activeOverlay?.surfaceId ?: memory.surfaceId
     val s: LedgerSession
         get() = model.session
 
@@ -311,6 +312,21 @@ internal class GlassPage(
             if (it == "0" || it == "1") choose(it == "1")
         }
 
+    fun tileAmount(amount: String, label: String, currency: String) =
+        row(
+            "readout",
+            label,
+            amount,
+            currency,
+            flags = "amount",
+            extra = listOf(Money.text(0, currency)),
+        )
+
+    fun keypad(keys: List<String>, enabled: Boolean, press: (String) -> Unit) =
+        row("keypad", "", enabled = enabled, extra = keys) { raw ->
+            raw.toIntOrNull()?.let { keys.getOrNull(it) }?.let(press)
+        }
+
     fun category(selected: String, tags: List<String>, choose: (String) -> Unit) {
         val (icon, tone) = categoryMark(selected)
         row("category", "分类", selected, icon = icon, tone = tone, enabled = !s.saving) {
@@ -350,7 +366,7 @@ internal class GlassPage(
 
     fun overlay(value: GlassOverlay) {
         fun dismiss() {
-            memory.overlay = null
+            if (memory.overlay === value) memory.overlay = null
         }
         title = value.title
         onBack { dismiss() }
@@ -392,12 +408,36 @@ internal class GlassPage(
             is GlassOverlay.Confirm -> {
                 hint(value.message)
                 action(value.accept, if (value.danger) "danger" else "blue") {
-                    dismiss()
-                    value.confirm()
+                    if (memory.overlay === value) {
+                        dismiss()
+                        value.confirm()
+                    }
                 }
                 action("取消", "secondary") { dismiss() }
             }
         }
+    }
+
+    // The native controller owns its presentation. Only the current prompt's keys can
+    // perform the two actions, including when TalkBack activates a button directly.
+    fun alertRow(): Array<String>? {
+        val alert = activeOverlay as? GlassOverlay.Confirm ?: return null
+        val message = rows.first { it[0] == "hint" }
+        val (accept, cancel) = rows.filter { it[0] == "action" }
+        return arrayOf(
+            "alert",
+            message[1],
+            alert.title,
+            alert.message,
+            alert.accept,
+            "",
+            accept[6],
+            "",
+            "",
+            accept[1],
+            cancel[1],
+            cancel[2],
+        )
     }
 
     fun finish(
@@ -426,7 +466,7 @@ internal class GlassPage(
                 "page",
                 path,
                 title,
-                model.tab.toString(),
+                if (route == "quickTile") "0" else model.tab.toString(),
                 "",
                 "",
                 "",
@@ -439,7 +479,7 @@ internal class GlassPage(
                 if (depth == 0 && !overlay) "$layoutGeneration/${s.mask}" else "",
                 *parentTitles.toTypedArray(),
             )
-        if (s.message.isNotEmpty()) row("toast", s.message)
+        if (route != "quickTile" && s.message.isNotEmpty()) row("toast", s.message)
         return arrayOf(header, *rows.toTypedArray())
     }
 }

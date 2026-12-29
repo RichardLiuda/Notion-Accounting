@@ -18,6 +18,7 @@ internal class GlassTrace {
         private val screens =
             setOf(
                 "quick",
+                "quickTile",
                 "book",
                 "report",
                 "settings",

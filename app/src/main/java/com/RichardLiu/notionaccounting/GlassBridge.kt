@@ -3,6 +3,7 @@ package com.RichardLiu.notionaccounting
 import accounting.ui.Symbol
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -12,6 +13,7 @@ import android.view.*
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateObserver
 import androidx.core.view.*
@@ -24,9 +26,19 @@ import me.ktiays.uiui.UiUiHostView
  * renderer.
  */
 internal class GlassBridge(
-    private val activity: MainActivity,
+    private val window: Window,
+    private val owner: OnBackPressedDispatcherOwner,
     private val model: MobileModel,
+    private val presenter: GlassPresenter,
+    private val onFailure: () -> Unit,
 ) : UiUiHostView.HostDelegate {
+    constructor(
+        activity: MainActivity,
+        model: MobileModel,
+    ) : this(activity.window, activity, model, model.presenter, activity::rendererFailed)
+
+    private val context = window.context
+
     companion object {
         private val available by lazy {
             try {
@@ -38,7 +50,7 @@ internal class GlassBridge(
         }
     }
 
-    val container = FrameLayout(activity)
+    val container = FrameLayout(context)
     val trace = GlassTrace()
     private val loop = RenderLoop(this, ::redraw)
     private val wakePosted = AtomicBoolean()
@@ -50,7 +62,7 @@ internal class GlassBridge(
     }
 
     private val host =
-        object : UiUiHostView(activity, loop) {
+        object : UiUiHostView(context, loop) {
             override fun scheduleFrame() {
                 if (Looper.myLooper() == Looper.getMainLooper()) {
                     if (!closed) super.scheduleFrame()
@@ -78,6 +90,10 @@ internal class GlassBridge(
                 main.post { if (!closed) super.performUiUiHaptic(kind, intensity) }
             }
 
+            override fun performHapticFeedback(feedbackConstant: Int): Boolean =
+                if (presenter.floating) container.performHapticFeedback(feedbackConstant)
+                else super.performHapticFeedback(feedbackConstant)
+
             override fun dispatchHoverEvent(event: MotionEvent) =
                 accessibility.dispatchHoverEvent(event) || super.dispatchHoverEvent(event)
 
@@ -95,7 +111,70 @@ internal class GlassBridge(
             }
         }
 
-    private val accessibility: GlassAccessibility = GlassAccessibility(host, this)
+    // SurfaceView is a separate compositor layer and escapes the dialog's rounded outline.
+    // Only the small floating window needs a texture in the window layer. Keep the normal
+    // full-screen path and UiUi's gesture recognizers, native renderer and frame clock intact.
+    private val displayView: View =
+        if (presenter.floating)
+            object : TextureView(context), TextureView.SurfaceTextureListener {
+                private var output: Surface? = null
+
+                init {
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    surfaceTextureListener = this
+                }
+
+                override fun onSurfaceTextureAvailable(
+                    texture: SurfaceTexture,
+                    width: Int,
+                    height: Int,
+                ) {
+                    val surface = Surface(texture)
+                    output = surface
+                    host.pushEnvironment()
+                    loop.onAttachSurface(host.nativeHandle, surface, width, height)
+                    host.scheduleFrame()
+                }
+
+                override fun onSurfaceTextureSizeChanged(
+                    texture: SurfaceTexture,
+                    width: Int,
+                    height: Int,
+                ) {
+                    host.pushEnvironment()
+                    loop.onResizeSurface(host.nativeHandle, width, height)
+                    host.scheduleFrame()
+                }
+
+                override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                    loop.onDetachSurface(host.nativeHandle)
+                    output?.release()
+                    output = null
+                    return true
+                }
+
+                override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+
+                override fun dispatchTouchEvent(event: MotionEvent) = host.dispatchTouchEvent(event)
+
+                override fun dispatchHoverEvent(event: MotionEvent) =
+                    accessibility.dispatchHoverEvent(event) || host.onHoverEvent(event)
+
+                override fun onGenericMotionEvent(event: MotionEvent) =
+                    host.onGenericMotionEvent(event)
+
+                override fun dispatchKeyEvent(event: KeyEvent) =
+                    accessibility.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+
+                override fun onFocusChanged(gain: Boolean, direction: Int, previous: Rect?) {
+                    super.onFocusChanged(gain, direction, previous)
+                    if (started) accessibility.onFocusChanged(gain, direction, previous)
+                }
+            }
+        else host
+
+    private val accessibility: GlassAccessibility = GlassAccessibility(displayView, this)
     private val editor = GlassInput(container, this)
     private val main = Handler(Looper.getMainLooper())
     private val scheduled = AtomicBoolean()
@@ -108,7 +187,7 @@ internal class GlassBridge(
     private var lastRead = 0.0
     // Only the render thread mutates this id. It travels with each hit-test snapshot.
     private var renderSurface = 0L
-    private val appAccessibility = activity.getSystemService(AccessibilityManager::class.java)
+    private val appAccessibility = context.getSystemService(AccessibilityManager::class.java)
 
     fun keyboardInset() = imeBottom
 
@@ -166,7 +245,7 @@ internal class GlassBridge(
         if (!drawPending && !closed) {
             drawPending = true
             scheduledAt = System.nanoTime()
-            host.postOnAnimation {
+            displayView.postOnAnimation {
                 drawPending = false
                 if (!closed) render()
             }
@@ -182,20 +261,23 @@ internal class GlassBridge(
             val handle = create(host)
             if (handle != 0L) {
                 val start = System.nanoTime()
-                val file = File(activity.codeCacheDir, "uiui-vulkan-v1.bin")
+                val file = File(context.codeCacheDir, "uiui-vulkan-v1.bin")
                 val seed = GlassPipelineCache.read(file)
                 val loaded = seed != null && restorePipelines(handle, seed)
                 if (!loaded) pendingCache = file
-                Log.i(GlassTrace.TAG, "stage=pipelines loaded=$loaded durationUs=${(System.nanoTime() - start) / 1000}")
+                Log.i(
+                    GlassTrace.TAG,
+                    "stage=pipelines loaded=$loaded durationUs=${(System.nanoTime() - start) / 1000}",
+                )
             }
             handle
         }
         started = true
-        activity.onBackPressedDispatcher.addCallback(activity, back)
-        ViewCompat.setAccessibilityDelegate(host, accessibility)
+        owner.onBackPressedDispatcher.addCallback(owner, back)
+        ViewCompat.setAccessibilityDelegate(displayView, accessibility)
         // Avoid the platform applying a 12% focus tint to the entire surface after IME dismissal.
-        host.defaultFocusHighlightEnabled = false
-        host.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        displayView.defaultFocusHighlightEnabled = false
+        displayView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         ViewCompat.setOnApplyWindowInsetsListener(container) { _, insets ->
             val bottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
             if (bottom != imeBottom) {
@@ -211,13 +293,13 @@ internal class GlassBridge(
         host.nativeHandle = 1L
         observer.start()
         render()
-        container.addView(host, 0, FrameLayout.LayoutParams(-1, -1))
+        container.addView(displayView, 0, FrameLayout.LayoutParams(-1, -1))
     }
 
     fun resume() {
         if (!started) return
         host.pushEnvironment()
-        host.requestApplyInsets()
+        displayView.requestApplyInsets()
         appliedBarLight = null
         render()
     }
@@ -250,25 +332,24 @@ internal class GlassBridge(
         scheduledAt = 0L
         try {
             observer.observeReads(this, changed) {
-                val presenter = model.presenter
                 val current = presenter.render()
                 val modeled = System.nanoTime()
                 val rows = presenter.frame(current)
                 val encoded = System.nanoTime()
                 val systemDark =
-                    (activity.resources.configuration.uiMode and
-                        Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+                    (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                        Configuration.UI_MODE_NIGHT_YES
                 darkMode = presenter.dark(systemDark)
-                val fontScale = activity.resources.configuration.fontScale
+                val fontScale = context.resources.configuration.fontScale
                 val reduced =
                     Settings.Global.getFloat(
-                        activity.contentResolver,
+                        context.contentResolver,
                         Settings.Global.ANIMATOR_DURATION_SCALE,
                         1f,
                     ) == 0f
                 val contrast =
                     Settings.Secure.getInt(
-                        activity.contentResolver,
+                        context.contentResolver,
                         "high_text_contrast_enabled",
                         0,
                     ) > 0
@@ -292,8 +373,8 @@ internal class GlassBridge(
                     current.route.startsWith("connect/") ||
                         current.rows.any { it[0] == "input" && "secure" in it[7] }
                 val flag = WindowManager.LayoutParams.FLAG_SECURE
-                if (secure != (activity.window.attributes.flags and flag != 0))
-                    activity.window.setFlags(if (secure) flag else 0, flag)
+                if (secure != (window.attributes.flags and flag != 0))
+                    window.setFlags(if (secure) flag else 0, flag)
                 systemBars()
                 val next = SceneFrame(surfaceId, rows, darkMode, fontScale, reduced, contrast)
                 val same = next.matches(sent)
@@ -302,10 +383,10 @@ internal class GlassBridge(
                         current,
                         if (current.overlayVisible) "overlay"
                         else presenter.flags(current).substringBefore(','),
-                        model.stack.size,
-                        model.tab,
+                        if (presenter.floating) 0 else model.stack.size,
+                        if (presenter.floating) 0 else model.tab,
                         rows.size - 1,
-                        host.display?.refreshRate ?: 60f,
+                        displayView.display?.refreshRate ?: 60f,
                         queuedAt,
                         begin,
                         modeled,
@@ -315,7 +396,7 @@ internal class GlassBridge(
                     )
                 if (same) return@observeReads
                 if (Build.VERSION.SDK_INT >= 35 && sent?.reduced != reduced) {
-                    host.requestedFrameRate =
+                    displayView.requestedFrameRate =
                         if (reduced) View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
                         else View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
                 }
@@ -360,6 +441,7 @@ internal class GlassBridge(
         val intercept = page?.back
         when {
             intercept != null -> intercept()
+            presenter.floating -> return
             model.modal != null || model.stack.isNotEmpty() -> model.close()
             model.tab != 0 -> model.select(0)
         }
@@ -413,9 +495,11 @@ internal class GlassBridge(
         when (key) {
             "back" -> {
                 if (value.isEmpty()) navigateBack()
+                else if (presenter.floating) return false
                 else if (!current.popHistory(value)) return false
             }
             "tab" -> {
+                if (presenter.floating) return false
                 editor.end()
                 if (model.modal == null) model.select(value.toIntOrNull() ?: return false)
             }
@@ -482,7 +566,7 @@ internal class GlassBridge(
         Symbol.entries.find { it.name.equals(name, true) }?.path.orEmpty()
 
     fun onSurfaceFailure() {
-        main.post { if (!closed) activity.rendererFailed() }
+        main.post { if (!closed) onFailure() }
     }
 
     override fun onTick(nativeHandle: Long, frameTimeSeconds: Double): Boolean =
@@ -519,7 +603,7 @@ internal class GlassBridge(
         if (geometry != null || targets != null)
             main.post {
                 if (closed || page?.surfaceId != surfaceId) return@post
-                // The tile can arrive before the window has focus or the first
+                // A shortcut can arrive before the window has focus or the first
                 // page has been laid out. Never guess the text field's pixels.
                 if (
                     request != null && request == pendingAmountKey &&
@@ -562,7 +646,11 @@ internal class GlassBridge(
         right: Double,
         radius: Double,
     ) {
-        environment(nativeHandle, density, dark, rtl, top, left, bottom, right, radius)
+        // Quick Settings has already placed this window inside the system bars. The
+        // IME pans only the small window and must not consume its height a second time.
+        if (presenter.floating)
+            environment(nativeHandle, density, dark, rtl, 8.0, 0.0, 0.0, 0.0, 32.0)
+        else environment(nativeHandle, density, dark, rtl, top, left, bottom, right, radius)
     }
 
     override fun onStatusBarStyleChanged(style: Int) {
@@ -571,6 +659,7 @@ internal class GlassBridge(
     }
 
     private fun systemBars() {
+        if (presenter.floating) return
         val light =
             when (barStyle) {
                 1 -> false
@@ -579,14 +668,15 @@ internal class GlassBridge(
             }
         if (appliedBarLight == light) return
         appliedBarLight = light
-        WindowCompat.getInsetsController(activity.window, container).apply {
+        WindowCompat.getInsetsController(window, container).apply {
             isAppearanceLightStatusBars = light
             isAppearanceLightNavigationBars = light
         }
     }
 
     override fun onHomeIndicatorAutoHiddenChanged(hidden: Boolean) {
-        val controller = WindowCompat.getInsetsController(activity.window, container)
+        if (presenter.floating) return
+        val controller = WindowCompat.getInsetsController(window, container)
         if (hidden) controller.hide(WindowInsetsCompat.Type.navigationBars())
         else controller.show(WindowInsetsCompat.Type.navigationBars())
     }

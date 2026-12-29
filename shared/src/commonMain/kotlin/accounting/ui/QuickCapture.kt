@@ -59,10 +59,16 @@ class QuickCapture(private val session: LedgerSession) {
         expense = true
     }
 
-    fun submit() {
+    fun submit() = commit(session::notifyUser, null)
+
+    /** An independent quick-entry window must leave the main window's draft and filters alone. */
+    fun submitInPlace(onError: (String) -> Unit, onSaved: (String) -> Unit) =
+        commit(onError, onSaved)
+
+    private fun commit(onError: (String) -> Unit, onSaved: ((String) -> Unit)?) {
         if (!ready) return
         val account = account
-        val day = session.day
+        val day = if (onSaved == null) session.day else today(book.settings.zone)
         val entry =
             Entry(
                 direction = direction,
@@ -74,19 +80,24 @@ class QuickCapture(private val session: LedgerSession) {
                 quote = book.quote(account.currency, day)?.takeIf { it.date == day },
             )
         val id = book.settings.bookId
+        val success =
+            when {
+                session.demo -> "已保存到示例账本"
+                account.currency != book.settings.base && entry.quote == null -> "原币已入账，待补汇率"
+                else -> "已记录${direction.label}"
+            }
         session.save(
             close = false,
-            success =
-                when {
-                    session.demo -> "已保存到示例账本"
-                    account.currency != book.settings.base && entry.quote == null -> "原币已入账，待补汇率"
-                    else -> "已记录${direction.label}"
-                },
+            success = if (onSaved == null) success else "",
+            onError = onError,
             after = {
                 reset()
-                session.month = day.monthStart()
-                session.search = Search()
-                session.editedEntry = entry.id
+                if (onSaved != null) onSaved(success)
+                else {
+                    session.month = day.monthStart()
+                    session.search = Search()
+                    session.editedEntry = entry.id
+                }
             },
         ) { latest ->
             require(id == latest.settings.bookId && account in latest.activeAccounts) {

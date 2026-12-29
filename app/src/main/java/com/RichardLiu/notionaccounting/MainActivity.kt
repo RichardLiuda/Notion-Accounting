@@ -22,7 +22,9 @@ internal fun quickEntryIntent(context: Context) =
         .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
 
 open class MainActivity : ComponentActivity() {
-    internal open val model: MobileModel by viewModels()
+    private val ledgerWindow: LedgerWindow by viewModels()
+    internal open val model: MobileModel
+        get() = ledgerWindow.model
     private val save =
         registerForActivityResult(CreateDocument("application/json")) { uri ->
             val text = model.pendingFile

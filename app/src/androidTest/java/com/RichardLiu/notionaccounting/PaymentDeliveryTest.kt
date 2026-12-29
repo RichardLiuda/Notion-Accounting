@@ -71,16 +71,23 @@ class PaymentDeliveryTest {
             info.flags = oldFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
             ui.serviceInfo = info
             assertTrue(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS))
-            ui.waitForIdle(450, 3000)
+            // Other windows can keep emitting accessibility events throughout the animation.
+            // Wait for the specific notification's bounds to settle before injecting a tap.
             val bounds = Rect()
+            var stableSince = 0L
             waitUntil("No payment alert in the system shade") {
                 val item =
                     alertRow(ui.rootInActiveWindow)
                         ?: ui.windows.firstNotNullOfOrNull { alertRow(it.root) }
-                        ?: return@waitUntil false
+                if (item == null) {
+                    bounds.setEmpty()
+                    return@waitUntil false
+                }
                 val previous = Rect(bounds)
                 item.getBoundsInScreen(bounds)
-                bounds == previous && !bounds.isEmpty
+                val now = SystemClock.elapsedRealtime()
+                if (bounds != previous) stableSince = now
+                !bounds.isEmpty && now - stableSince >= 250
             }
             val start = SystemClock.uptimeMillis()
             for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
@@ -104,7 +111,6 @@ class PaymentDeliveryTest {
             waitUntil("The shade did not close") {
                 ui.rootInActiveWindow?.packageName?.toString() == context.packageName
             }
-            ui.waitForIdle(300, 3000)
         } finally {
             info.flags = oldFlags
             ui.serviceInfo = info

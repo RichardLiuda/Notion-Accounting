@@ -43,13 +43,20 @@ class WindowFlowTest {
         root: AccessibilityNodeInfo?,
         label: String,
         enabled: Boolean,
+        clickable: Boolean = false,
     ): AccessibilityNodeInfo? {
         if (root == null || root.packageName?.toString() != target) return null
         val matches =
             root.text?.toString()?.substringBefore("，") == label ||
                 root.contentDescription?.toString()?.substringBefore("，") == label
-        if (matches && root.isVisibleToUser && (!enabled || root.isEnabled)) return root
-        for (i in 0 until root.childCount) find(root.getChild(i), label, enabled)?.let {
+        if (
+            matches &&
+                root.isVisibleToUser &&
+                (!enabled || root.isEnabled) &&
+                (!clickable || root.isClickable)
+        )
+            return root
+        for (i in 0 until root.childCount) find(root.getChild(i), label, enabled, clickable)?.let {
             return it
         }
         return null
@@ -64,10 +71,10 @@ class WindowFlowTest {
         fail("Timed out waiting for $description")
     }
 
-    private fun await(label: String, enabled: Boolean = false): Rect {
+    private fun await(label: String, enabled: Boolean = false, clickable: Boolean = false): Rect {
         var rect = Rect()
         waitFor(label) {
-            val node = find(automation.rootInActiveWindow, label, enabled)
+            val node = find(automation.rootInActiveWindow, label, enabled, clickable)
             rect = Rect()
             node?.getBoundsInScreen(rect)
             rect.width() > 0 && rect.height() > 0
@@ -77,24 +84,20 @@ class WindowFlowTest {
 
     private fun tap(label: String) = tap(await(label, true))
 
+    private fun pointer(down: Long, phase: Int, x: Float, y: Float) {
+        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), phase, x, y, 0)
+        event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+        try {
+            runner.sendPointerSync(event)
+        } finally {
+            event.recycle()
+        }
+    }
+
     private fun tap(bounds: Rect) {
         val down = SystemClock.uptimeMillis()
         for (phase in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-            val event =
-                MotionEvent.obtain(
-                    down,
-                    SystemClock.uptimeMillis(),
-                    phase,
-                    bounds.exactCenterX(),
-                    bounds.exactCenterY(),
-                    0,
-                )
-            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
-            try {
-                runner.sendPointerSync(event)
-            } finally {
-                event.recycle()
-            }
+            pointer(down, phase, bounds.exactCenterX(), bounds.exactCenterY())
             if (phase == MotionEvent.ACTION_DOWN) SystemClock.sleep(50)
         }
     }
@@ -123,6 +126,170 @@ class WindowFlowTest {
             assertTrue("Invalid glass capture: $magenta sampled pixels", magenta < 8)
         } finally {
             image.recycle()
+        }
+    }
+
+    // A refresh in didShow can hide a clipped texture from a test that only sees settled
+    // pages. Hold the transition open and use the statistics glyph to track the moving bar.
+    private fun checkInteractiveBack(first: Rect, second: Rect, expected: IntArray) {
+        val w = first.width()
+        val h = first.height()
+        val light = (expected[0] and 255) > 128
+        fun ink(color: Int) = if (light) (color and 255) < 85 else (color and 255) > 180
+        val down = SystemClock.uptimeMillis()
+        val width = runner.targetContext.resources.displayMetrics.widthPixels.toFloat()
+        val y = first.top * .52f
+        pointer(down, MotionEvent.ACTION_DOWN, width * .04f, y)
+        try {
+            for (progress in listOf(.15f, .35f, .58f, .77f)) {
+                SystemClock.sleep(32)
+                pointer(down, MotionEvent.ACTION_MOVE, width * progress, y)
+            }
+            SystemClock.sleep(180)
+            val image = requireNotNull(automation.takeScreenshot())
+            try {
+                var count = 0
+                var sum = 0L
+                val search = (second.left - w / 5).coerceAtLeast(0) until second.centerX() + w / 4
+                for (row in second.top until second.centerY()) {
+                    for (x in search) {
+                        if (ink(image.getPixel(x, row))) {
+                            sum += x
+                            count++
+                        }
+                    }
+                }
+                assertTrue(
+                    "Statistics icon missing during swipe: count=$count, light=$light, bounds=$first / $second",
+                    count > w * h / 100,
+                )
+                val dx = (sum / count).toInt() - second.centerX()
+                assertTrue("Tab bar not moving during swipe: dx=$dx", dx in -w / 2..-2)
+                for (rows in listOf(0 until h / 2, h / 2 until h)) {
+                    var before = 0
+                    var during = 0
+                    for (row in rows) for (col in w / 4 until 3 * w / 4) {
+                        if (ink(expected[row * w + col])) before++
+                        if (ink(image.getPixel(first.left + dx + col, first.top + row))) during++
+                    }
+                    assertTrue(
+                        "添加 lost icon or text during swipe: rows=$rows, ink=$during/$before",
+                        before > 0 && during in (before * 55 / 100)..(before * 145 / 100),
+                    )
+                }
+            } finally {
+                image.recycle()
+            }
+        } finally {
+            pointer(down, MotionEvent.ACTION_CANCEL, width * .77f, y)
+        }
+        await("返回", true)
+    }
+
+    @Test
+    fun shortBookTabBarRecoversItsPixelsAfterSyncNavigation() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            var native = false
+            scenario.onActivity { native = it.window.decorView.nativeSurface() }
+            org.junit.Assume.assumeTrue("Requires the UiUi tab bar", native)
+            tap("记录")
+            await("连接 Notion")
+            val labels = listOf("添加", "统计", "记录", "设置")
+            // The navigation title also reads 记录. Only use buttons in the same tab row.
+            val boxes = labels.map { await(it, enabled = true, clickable = true) }
+            assertTrue(boxes.all { it.centerY() == boxes.first().centerY() })
+            // The four virtual buttons still exist when a clipped glass capture has
+            // erased the leading icon and text. Compare the settled pixels as well.
+            fun pixels(): List<IntArray> {
+                val screen = requireNotNull(automation.takeScreenshot())
+                try {
+                    return boxes.map { r ->
+                        val w = r.width()
+                        val h = r.height()
+                        IntArray(w * h).also { screen.getPixels(it, 0, w, r.left, r.top, w, h) }
+                    }
+                } finally {
+                    screen.recycle()
+                }
+            }
+            SystemClock.sleep(800)
+            val expected = pixels()
+            repeat(3) { round ->
+                tap("连接 Notion")
+                await("返回", true)
+                if (round == 0) checkInteractiveBack(boxes[0], boxes[1], expected[0])
+                if (round == 1) runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK) else tap("返回")
+                await("连接 Notion", true)
+                SystemClock.sleep(600)
+                val actual = pixels()
+                boxes.indices.forEach { i ->
+                    val original = expected[i]
+                    val current = actual[i]
+                    val changed =
+                        original.indices.count { j ->
+                            // The active tab is blue on white, so compare red as well as blue.
+                            kotlin.math.abs((original[j] and 255) - (current[j] and 255)) > 42 ||
+                                kotlin.math.abs(
+                                    (original[j] shr 16 and 255) - (current[j] shr 16 and 255)
+                                ) > 42
+                        }
+                    assertTrue(
+                        "round $round: lost ${labels[i]} pixels ($changed of ${original.size})",
+                        changed * 50 < original.size,
+                    )
+                }
+            }
+            tap("添加")
+            await("记一笔支出")
+        }
+    }
+
+    @Test
+    fun uiuiAlertKeepsTheEditorAndRestoresItOnCancelAndSystemBack() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            var native = false
+            scenario.onActivity { native = it.window.decorView.nativeSurface() }
+            org.junit.Assume.assumeTrue("Requires UiUi AlertController", native)
+            scenario.onActivity {
+                it.model.session.quick.apply {
+                    amount = "48.20"
+                    details()
+                }
+            }
+            val editor = await("放弃草稿", true)
+            tap(editor)
+            await("放弃这次输入？")
+            val cancel = await("取消", true)
+            val accept = await("放弃", true)
+            assertFalse(Rect.intersects(cancel, accept))
+            assertNull(find(automation.rootInActiveWindow, "保存", true))
+            scenario.onActivity {
+                assertEquals("add", it.model.modal?.route)
+                assertTrue(it.model.stack.isEmpty())
+            }
+            noCaptureError()
+            tap(cancel)
+            await("放弃草稿", true)
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("保留这次输入？")
+            scenario.recreate()
+            await("保留草稿", true)
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("放弃草稿", true)
+            scenario.onActivity {
+                assertEquals("48.20", it.model.session.drafts["add"]?.get("amount"))
+                assertTrue(it.model.session.current.entries.isEmpty())
+            }
+            tap("放弃草稿")
+            tap("放弃")
+            await("记一笔支出")
+            scenario.onActivity {
+                assertNull(it.model.modal)
+                assertNull(it.model.session.drafts["add"])
+                assertTrue(it.model.session.current.entries.isEmpty())
+            }
         }
     }
 
@@ -287,19 +454,28 @@ class WindowFlowTest {
                     stable
                 }
                 tap(previous)
+                // Android 8 can keep the activity as the active accessibility window while
+                // the IME leaves a separate Compose sheet. Look in the actual visible sheet
+                // before dropping the interactive-windows flag.
+                waitFor("only one exception is added") {
+                    var ok = false
+                    scenario.onActivity {
+                        val book = it.model.session.current
+                        ok = book.legacy.size == 9 && book.totals(book.entries).expense == 235880L
+                    }
+                    ok
+                }
+                waitFor("remaining review item after the keyboard closes") {
+                    keyboardTop() == null &&
+                        automation.windows.any { window ->
+                            window.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+                                find(window.root, "待核小数", true) != null
+                        }
+                }
             } finally {
                 info.flags = flags
                 automation.serviceInfo = info
             }
-            waitFor("only one exception is added") {
-                var ok = false
-                scenario.onActivity {
-                    val book = it.model.session.current
-                    ok = book.legacy.size == 9 && book.totals(book.entries).expense == 235880L
-                }
-                ok
-            }
-            await("待核小数")
         }
     }
 

@@ -7,6 +7,7 @@
 #include "Rendering/SceneSnapshot.h"
 #include "Scene/LayerOutput.h"
 #include "UiUi/Application/WindowScene.h"
+#include "UiUi/Controllers/AlertController/AlertController.h"
 #include "UiUi/Controllers/NavigationController/NavigationController.h"
 #include "UiUi/Controllers/Transition/TransitionContext.h"
 #include "UiUi/Controllers/Transition/TransitionCoordinator.h"
@@ -189,6 +190,43 @@ Page quick() {
              {"sticky", "save", "记一笔支出", "", "", "", "red", "tap"}}};
 }
 
+void quickTile() {
+    Scene s;
+    s.scene->setBounds({0, 0, 332, 600});
+    s.scene->setSafeAreaInsets({8, 0, 0, 0});
+    s.window->setFrame(s.scene->layer()->bounds());
+    auto page = quick();
+    page.header.key = "quickTile";
+    page.header.title = "快捷记账";
+    page.header.flags = "root,quick,popup,guard";
+    page.rows.erase(page.rows.begin(), page.rows.begin() + 2);
+    page.rows[1].kind = "readout";
+    page.rows[1].flags = "amount";
+    page.rows.insert(page.rows.end() - 1,
+                     Row{"keypad", "keys", "", "", "", "", "", "tap", "",
+                         {"1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "退格"}});
+    s.show(page);
+    for (const auto &n : s.ledger.nodes())
+        require(n.key != "tab", "the temporary tile should not expose the main app tabs");
+    const auto save = s.node("save").bounds;
+    const auto amount = s.node("amount").bounds;
+    require(amount.size.height >= 44 && save.origin.y + save.size.height < 600, "clipped tile form");
+    for (int i = 0; i < 12; ++i) {
+        const auto key = s.node("keys", std::to_string(i)).bounds;
+        require(key.size.height >= 44 && key.origin.y + key.size.height <= save.origin.y,
+                "keypad obscured by the submit button");
+    }
+    s.checkButtonIcon("back");
+    s.tap("keys", "0");
+    page.rows[1].value = "1";
+    s.show(page);
+    s.tap("keys", "11");
+    s.tap("keys", "9", true);
+    s.tap("category");
+    s.tap("save");
+    s.tap("back");
+}
+
 void quickCapture(Scene &s) {
     auto page = quick();
     s.show(page);
@@ -330,12 +368,15 @@ void localBackdrops(Scene &s) {
     require(!dock->hitTest({1, 1}), "empty margin swallowed a scroll gesture");
     const auto scroll = std::dynamic_pointer_cast<ScrollView>(container(s.node("amount")));
     require(scroll && scroll->topEdgeEffect().isHidden(), "extra blur below the navigation bar");
-    std::shared_ptr<ipr::LayerOutput> cached;
-    for (const auto &child : dock->allSubviews()) {
-        auto image = std::dynamic_pointer_cast<ipr::LayerOutputContent>(child->layer()->content());
-        if (image && image->output()->sourceLayer() == dock->layer())
-            cached = image->output();
-    }
+    auto dockOutput = [&]() -> std::shared_ptr<ipr::LayerOutput> {
+        for (const auto &child : dock->allSubviews()) {
+            auto image = std::dynamic_pointer_cast<ipr::LayerOutputContent>(child->layer()->content());
+            if (image && image->output()->sourceLayer() == dock->layer())
+                return image->output();
+        }
+        return {};
+    };
+    auto cached = dockOutput();
     require(!dock->isHidden() && cached && cached->updateMode() == ipr::LayerOutputUpdateMode::Manual &&
                 !dock->layer()->compositesInParent(),
             "flat backdrop had no reusable output or drew twice");
@@ -346,6 +387,45 @@ void localBackdrops(Scene &s) {
     s.validateComposition(cached, true);
     s.tap("save", {}, true);
     require(cached->updateRevision() > revision, "button contact left a frozen output");
+    s.validateComposition(cached);
+    Page sync{{"page", "sync", "Notion 同步", "0", "", "", "", "push", "", {"1", "0"}}, {}};
+    auto changeScreen = [&](Page next) {
+        s.ledger.update(std::move(next));
+        int moving = 0;
+        for (int frame = 0; frame < 96; ++frame) {
+            s.advance(1);
+            if (nav->isTransitioning()) {
+                ++moving;
+                require(!dockOutput() && dock->layer()->compositesInParent(),
+                        "a moving page used a cropped manual glass capture");
+                s.validateComposition();
+            }
+        }
+        require(moving > 0, "transition test did not observe a moving frame");
+    };
+    changeScreen(sync);
+    require(!dockOutput(), "a covered dock retained a stale manual output");
+    s.events.clear();
+    s.sample(PointerPhase::Began, {2, 450});
+    s.sample(PointerPhase::Moved, {56, 451});
+    s.sample(PointerPhase::Moved, {130, 452});
+    auto swipe = nav->transitionCoordinator();
+    require(swipe && swipe->context() && swipe->context()->isInteractive(),
+            "dock test did not enter an interactive pop");
+    s.advance(4);
+    require(!dockOutput() && dock->layer()->compositesInParent(),
+            "a held swipe reused a clipped glass capture");
+    s.validateComposition();
+    s.sample(PointerPhase::Cancelled, {130, 452});
+    s.advance(100);
+    require(s.events.empty() && nav->viewControllers().size() == 2 && !dockOutput(),
+            "cancelled pop activated the covered dock");
+    changeScreen(page);
+    require(dockOutput() && cached != dockOutput(), "settled dock reused a cropped texture");
+    cached = dockOutput();
+    const auto restored = cached->updateRevision();
+    s.advance(8);
+    require(cached->updateRevision() == restored, "an idle dock kept redrawing after a pop");
     s.validateComposition(cached);
     auto traits = s.scene->traitCollection();
     const auto previousScale = traits.displayScale;
@@ -949,6 +1029,64 @@ void scrollWindow() {
     s.tap("replacement");
 }
 
+void confirmationAlerts() {
+    Scene s;
+    const auto main = std::dynamic_pointer_cast<NavigationController>(s.ledger.root());
+    const Row alert{"alert", "explain", "放弃这次输入？", "未保存的内容将被清除。", "放弃", "",
+                    "danger", "", "", {"delete", "cancel", "取消"}};
+    Page page{{"page", "settings", "设置", "3", "", "", "", "root", "", {"0", "0"}},
+              {{"line", "edit", "账户", "", "", "", "", "tap"}}};
+    s.show(page);
+    const auto original = main->topViewController();
+    Page request = page;
+    request.rows.push_back(alert);
+    s.show(request);
+    auto presented = std::dynamic_pointer_cast<AlertController>(main->presentedViewController());
+    require(presented && main->topViewController() == original &&
+                presented->actions().at(1)->style() == AlertAction::Style::Destructive &&
+                !presented->preferredAction(), "destructive confirmation was not a native warning");
+    require(s.ledger.nodes().size() == 4 && !s.ledger.scroll(true), "underlying list exposed under alert");
+    s.show(request);
+    require(main->presentedViewController() == presented, "a repeated frame recreated the alert");
+    s.tap("cancel");
+    s.show(page);
+    require(!main->presentedViewController() && main->topViewController() == original,
+            "cancel replaced the page");
+    s.tap("edit");
+
+    Page sheet{{"page", "add", "详细记账", "3", "", "", "", "modal,guard", "", {"1", "0"}},
+               {{"input", "amount", "金额", "12.35", "", "", "", "tap,decimal"}}};
+    s.show(sheet);
+    const auto editor = std::dynamic_pointer_cast<NavigationController>(main->presentedViewController());
+    require(editor != nullptr, "missing editor");
+    const auto base = editor->topViewController();
+    request = sheet;
+    request.rows.push_back(alert);
+    s.show(request);
+    require(std::dynamic_pointer_cast<AlertController>(editor->presentedViewController()) &&
+                editor->viewControllers().size() == 1, "confirmation pushed a second editor");
+    s.events.clear();
+    s.show(sheet); // system Back, without tapping an action
+    require(!editor->presentedViewController() && editor->topViewController() == base && s.events.empty(),
+            "back committed an action or closed the editor");
+    s.tap("amount");
+    request.rows.back().tone = "blue";
+    request.rows.back().detail = "保留草稿";
+    s.show(request);
+    presented = std::dynamic_pointer_cast<AlertController>(editor->presentedViewController());
+    require(presented && presented->preferredAction() &&
+                presented->preferredAction()->style() == AlertAction::Style::Default,
+            "missing ordinary preferred action on the original sheet");
+    s.tap("delete");
+    s.show(page);
+    require(!main->presentedViewController(), "editor remained after confirming close");
+    Scene recreated;
+    recreated.show(request);
+    recreated.tap("cancel");
+    recreated.show(sheet);
+    recreated.tap("amount");
+}
+
 void compactCalendar(Scene &s) {
     s.scene->setBounds({0, 0, 320, 600});
     s.window->setFrame(s.scene->layer()->bounds());
@@ -983,6 +1121,8 @@ int main() {
     try {
         pathPrecision();
         navigationChecks();
+        confirmationAlerts();
+        quickTile();
         categoryPalette();
         Scene s;
         quickCapture(s);

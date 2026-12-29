@@ -4,6 +4,7 @@
 #include "Scene/LayerOutput.h"
 #include "ChoiceMenu.h"
 #include "LedgerRows.h"
+#include "UiUi/Controllers/AlertController/AlertController.h"
 #include "UiUi/Controllers/NavigationController/NavigationController.h"
 #include "UiUi/Controllers/Presentation/SheetPresentationController.h"
 #include "UiUi/Views/ScrollView/ScrollView.h"
@@ -73,7 +74,7 @@ bool bare(const Row &row) {
 
 bool standalone(const Row &row) {
     return bare(row) || row.kind == "direction" || row.kind == "segment" || row.kind == "period" ||
-           row.has("amount");
+           row.has("amount") || row.kind == "keypad";
 }
 
 bool isOverlay(const Row &header) {
@@ -299,15 +300,17 @@ class Body final : public View, public ScrollViewDelegate {
             layoutWidth_ = 0;
         }
         fillTabs_ = atRoot;
+        const bool popup = page.header.has("popup") && !isOverlay(page.header);
         style_ = {glyphs,
                   std::move(send),
                   page.scale,
                   page.dark,
                   page.highContrast,
                   page.reduceMotion,
-                  atRoot && page.header.has("quick")};
+                  (atRoot || popup) && page.header.has("quick"),
+                  popup};
         // UiUi already leaves 10 points below the 44-point navigation platter.
-        const double topPadding = style_.quick ? 23 : (usesSheet(page.header) ? 8 : 16);
+        const double topPadding = popup ? 4 : style_.quick ? 23 : (usesSheet(page.header) ? 8 : 16);
         if (topPadding_ != topPadding) {
             topPadding_ = topPadding;
             needsMeasure_ = true;
@@ -376,6 +379,13 @@ class Body final : public View, public ScrollViewDelegate {
                 group.unmount();
             tab.clear();
         }
+    }
+
+    void setPageSettled(bool settled) {
+        if (settled_ == settled)
+            return;
+        settled_ = settled;
+        updateBackdrop();
     }
 
     void focus(const std::string &key) {
@@ -481,7 +491,7 @@ class Body final : public View, public ScrollViewDelegate {
         const auto center = safe.left + w / 2;
         const double gutter = w > 360 ? 17 : 14;
         const auto width = std::max(1., std::min(w - 2 * gutter, 640.));
-        double floor = b.size.height - safe.bottom - 10;
+        double floor = b.size.height - safe.bottom - (style_.popup ? 14 : 10);
         // Keep the original one-tap commit above the IME, without squeezing
         // the tab platter into the same space as a number keyboard.
         const bool showTabs = tabs_ && fillTabs_ && safe.bottom < 100 && h >= 210;
@@ -567,7 +577,11 @@ class Body final : public View, public ScrollViewDelegate {
         const bool glassButton = sticky_.surface.outer && pinned_ && !pinned_->has("disabled") &&
                                  !style_.contrast;
         const bool hasGlass = glassButton || (tabs_ && !tabs_->isHidden());
-        const bool cache = hasGlass && !(pinned_ && pinned_->has("busy")) && contentHeight_ + 20 <= viewport_ &&
+        // Navigation translates an ancestor of this layer. A capture made as the page enters
+        // from offscreen can omit whole tab templates, and movement of that ancestor does not
+        // invalidate a manual LayerOutput. Draw the live glass until the page has appeared.
+        const bool cache = settled_ && hasGlass && !(pinned_ && pinned_->has("busy")) &&
+                           contentHeight_ + 20 <= viewport_ &&
                            contentHeight_ + 20 <= viewport_ + scroll_->contentOffset().y;
         if (auto *stats = SceneMetrics::current)
             stats->backdrop = cache ? 1 : 0;
@@ -658,7 +672,9 @@ class Body final : public View, public ScrollViewDelegate {
             const size_t n = groups_.size();
             if (i > 0) {
                 const auto &last = rows_[i - 1];
-                if (last.kind == "direction" || last.has("amount"))
+                if (style_.popup)
+                    y += last.kind == "direction" || last.has("amount") || r.kind == "hint" ? 4 : 10;
+                else if (last.kind == "direction" || last.has("amount"))
                     y += 14;
                 else if (last.kind == "section" || r.kind == "hint" || last.kind == "hint")
                     y += 6;
@@ -732,6 +748,7 @@ class Body final : public View, public ScrollViewDelegate {
     std::string layoutScope_;
     std::array<std::vector<Block>, 4> tabLayouts_;
     bool restoringTab_ = false;
+    bool settled_ = false;
     double topPadding_ = 0, layoutWidth_ = 0, scrollWidth_ = 0, contentHeight_ = 0, viewport_ = 0;
     std::vector<Row> rows_;
     std::vector<Block> groups_;
@@ -829,6 +846,18 @@ class Screen final : public ViewController {
 
     std::shared_ptr<Body> body() const { return body_; }
 
+    // These callbacks also run when a swipe is reversed. Drop the output before the
+    // first moving frame, including the outgoing side of a cancelled transition.
+    void viewWillDisappear(bool animated) override {
+        ViewController::viewWillDisappear(animated);
+        body_->setPageSettled(false);
+    }
+
+    void viewDidAppear(bool animated) override {
+        ViewController::viewDidAppear(animated);
+        body_->setPageSettled(true);
+    }
+
     std::vector<Node> nodes() {
         std::vector<Node> result;
         if (auto nav = navigationController()) {
@@ -884,6 +913,30 @@ int depth(const Row &header) {
 }
 
 using Navigation = std::shared_ptr<NavigationController>;
+
+// UiUi orders the cancel action differently for horizontal and vertical
+// layouts. Expose its actual layout, never fixed left/right hit rectangles.
+std::vector<Node> alertNodes(const std::shared_ptr<AlertController> &alert, const Row &prompt) {
+    std::vector<Node> result;
+    if (alert->appearanceState() != AppearanceState::Appeared)
+        return result;
+    const auto view = alert->view();
+    if (const auto rect = titleBounds(view, prompt.title))
+        result.push_back({"page", {}, *rect});
+    if (const auto rect = titleBounds(view, prompt.value))
+        result.push_back({prompt.key, {}, *rect});
+    for (const auto &group : view->subviews()) {
+        if (group->layer()->name() != "AlertActionGroup")
+            continue;
+        for (const auto &button : group->subviews()) {
+            if (titleBounds(button, prompt.detail))
+                result.push_back({prompt.extras[0], {}, screenRect(button)});
+            else if (titleBounds(button, prompt.extras[2]))
+                result.push_back({prompt.extras[1], {}, screenRect(button)});
+        }
+    }
+    return result;
+}
 } // namespace
 
 // Integrate UiUi's interactive stacks with the ledger's one-way page snapshots.
@@ -927,16 +980,59 @@ class GlassLedger::State final : public NavigationControllerDelegate,
         return nav ? std::dynamic_pointer_cast<Screen>(nav->topViewController()) : nullptr;
     }
 
+    void showAlert(const Navigation &owner) {
+        using Style = AlertAction::Style;
+        const auto &prompt = *requestedAlert;
+        visibleAlert = prompt;
+        alert = AlertController::create(prompt.title, prompt.value);
+        // The controller invokes the handler only after dismissal. An Android
+        // back gesture or a newer prompt can invalidate the action in flight.
+        const auto handler = [weak = weak_from_this(), id = prompt.key](std::string key) {
+            return [weak, id, key = std::move(key)](AlertAction &) {
+                if (auto state = weak.lock(); state && state->requestedAlert &&
+                    state->requestedAlert->key == id && state->visibleAlert &&
+                    state->visibleAlert->key == id)
+                    state->send(Node{key, {}, {}});
+            };
+        };
+        const bool destructive = prompt.tone == "danger";
+        auto cancel = AlertAction::create(prompt.extras[2], Style::Cancel, handler(prompt.extras[1]));
+        auto accept = AlertAction::create(prompt.detail, destructive ? Style::Destructive : Style::Default,
+                                          handler(prompt.extras[0]));
+        alert->addAction(cancel);
+        alert->addAction(accept);
+        if (!destructive)
+            alert->setPreferredAction(accept);
+        owner->present(alert, animateAlert);
+    }
+
     bool reconcile() {
         if (!main)
             return false;
         if (main->isTransitioning() || (sheet && sheet->isTransitioning()))
             return true;
+        if (alert) {
+            if (requestedAlert == visibleAlert) {
+                // Never present twice while the just-dismissed action is
+                // being routed back to the model.
+                pending.reset();
+                return alert->isBeingPresented() || alert->isBeingDismissed();
+            }
+            if (alert->isBeingPresented() || alert->isBeingDismissed())
+                return true;
+            if (auto owner = alert->presentingViewController()) {
+                owner->dismiss(animateAlert);
+                return true;
+            }
+            alert.reset();
+            visibleAlert.reset();
+        }
         if (sheet && !main->presentedViewController()) {
             sheet.reset();
             sheetDepth = 0;
             if (!dismissing) {
                 pending.reset();
+                requestedAlert.reset();
                 send(Node{"back", {}, {}});
             }
             dismissing = false;
@@ -949,6 +1045,12 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             if (menu->close(!pending->reduceMotion, &*pending))
                 return true;
             menu.reset();
+        }
+        if (!pending && requestedAlert) {
+            auto owner = sheet ? sheet : main;
+            if (owner->appearanceState() == AppearanceState::Appeared)
+                showAlert(owner);
+            return true;
         }
         if (!pending)
             return false;
@@ -1019,8 +1121,8 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             if (auto presentation = sheet->sheetPresentationController())
                 presentation->setPrefersGrabberVisible(false);
         }
-        const bool root = !wantsSheet && next == 0;
-        const bool close = wantsSheet && next == 0;
+        const bool root = !wantsSheet && !header.has("popup") && next == 0;
+        const bool close = (wantsSheet || header.has("popup")) && next == 0;
         const int actual = static_cast<int>(nav->viewControllers().size()) - 1;
         expected = next;
         if (actual > next) {
@@ -1053,12 +1155,15 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             }
         }
         pending.reset();
-        return false;
+        return requestedAlert.has_value();
     }
 
     Event send;
     std::shared_ptr<Glyphs> glyphs;
     Navigation main, sheet;
+    std::shared_ptr<AlertController> alert;
+    std::optional<Row> requestedAlert, visibleAlert;
+    bool animateAlert = true;
     std::unique_ptr<ChoiceMenu> menu;
     std::optional<Page> pending;
     int mainDepth = 0, sheetDepth = 0;
@@ -1078,6 +1183,13 @@ std::shared_ptr<uiui::ViewController> GlassLedger::root() {
 }
 
 void GlassLedger::update(Page page) {
+    state_->requestedAlert.reset();
+    state_->animateAlert = !page.reduceMotion;
+    if (!page.rows.empty() && page.rows.back().kind == "alert") {
+        if (page.rows.back().extras.size() >= 3)
+            state_->requestedAlert = std::move(page.rows.back());
+        page.rows.pop_back();
+    }
     state_->pending = std::move(page);
 }
 
@@ -1094,13 +1206,17 @@ bool GlassLedger::reconcile() {
 }
 
 bool GlassLedger::hasPendingPage() const {
-    return state_->pending.has_value();
+    return state_->pending.has_value() || state_->requestedAlert != state_->visibleAlert;
 }
 
 std::vector<Node> GlassLedger::nodes() {
     // Transient frames can still contain the outgoing screen or a partially mounted sheet.
     if (state_->pending || (state_->main && state_->main->isTransitioning()) ||
         (state_->sheet && state_->sheet->isTransitioning()))
+        return {};
+    if (state_->alert && state_->visibleAlert)
+        return alertNodes(state_->alert, *state_->visibleAlert);
+    if (state_->requestedAlert)
         return {};
     if (state_->menu)
         return state_->menu->nodes();
@@ -1120,7 +1236,7 @@ void GlassLedger::focus(const std::string &key) {
 }
 
 bool GlassLedger::scroll(bool forward) {
-    if (state_->menu)
+    if (state_->menu || state_->requestedAlert || state_->alert)
         return false;
     if (auto page = state_->current())
         return page->body()->scroll(forward);

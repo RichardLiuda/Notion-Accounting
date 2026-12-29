@@ -24,9 +24,19 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
-internal class CredentialStore(context: Context) {
-    private val pref = context.getSharedPreferences("notion-v2-sealed", Context.MODE_PRIVATE)
-    private val alias = "notion-ledger-v2-key"
+internal class CredentialStore private constructor(
+    context: Context,
+    file: String,
+    private val alias: String,
+) {
+    constructor(context: Context) : this(context, "notion-v2-sealed", "notion-ledger-v2-key")
+
+    companion object {
+        fun forTile(context: Context) =
+            CredentialStore(context, "quick-entry-sealed", "quick-entry-draft-key")
+    }
+
+    private val pref = context.getSharedPreferences(file, Context.MODE_PRIVATE)
 
     private fun key(create: Boolean): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

@@ -60,9 +60,11 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
                     row[0] == "balance" ->
                         "${row[2]}，${row[3]}，收入 ${row[9]}，支出 ${row[10]}，${row[4]}"
                     row[0] == "period" -> if (index in 0..2) "${row[2]}，${row[9 + index]}" else ""
-                    row[0] in listOf("direction", "segment", "calendar") ->
+                    row[0] in listOf("direction", "segment", "calendar", "keypad") ->
                         if (index >= 0) row.getOrNull(9 + index).orEmpty() else ""
                     row[0] == "input" && row[7].contains("secure") -> row[2]
+                    row[0] == "readout" ->
+                        listOf(row[2], row[3].ifEmpty { row[9] }, row[4]).joinToString("，")
                     row[0] == "input" ->
                         listOf(row[2], row[3]).filter { it.isNotBlank() }.joinToString("，")
                     row[0] == "toggle" ->
@@ -76,7 +78,8 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
             val selector =
                 if (
                     key == "tab" ||
-                        row?.first() in listOf("segment", "direction", "calendar", "period")
+                        row?.first() in
+                            listOf("segment", "direction", "calendar", "period", "keypad")
                 )
                     value
                 else ""
@@ -129,6 +132,7 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
         node.isEnabled = "disabled" !in flags
         node.isClickable = "tap" in flags || item.key in listOf("back", "tab")
         node.isFocusable = true
+        if (kind == "readout") node.liveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         node.isHeading = kind == "section" || item.key == "page"
         node.className =
             when {

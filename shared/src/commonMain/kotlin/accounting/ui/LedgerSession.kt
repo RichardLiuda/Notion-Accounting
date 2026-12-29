@@ -252,6 +252,7 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         close: Boolean = true,
         success: String = "",
         after: () -> Unit = {},
+        onError: (String) -> Unit = ::notifyUser,
         change: (Book) -> Book,
     ) {
         if (saving) return
@@ -266,9 +267,9 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IllegalArgumentException) {
-                notifyUser(e.message ?: "请检查填写内容")
+                onError(e.message ?: "请检查填写内容")
             } catch (_: Exception) {
-                notifyUser("未能写入本机，请检查内容和存储空间。已保留输入。")
+                onError("未能写入本机，请检查内容和存储空间。已保留输入。")
             } finally {
                 saving = false
             }
@@ -477,6 +478,19 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
             replaceBook(archive)
             host.close()
             notifyUser("已恢复到本机，重新连接后可继续同步")
+        }
+    }
+
+    /**
+     * Called from the Android window owner, outside the session scope. A local write can schedule a
+     * delayed outbox flush, which can in turn launch a network job. Wait for those children too,
+     * without needing a visible UI to publish snapshot changes.
+     */
+    suspend fun awaitPendingWrites() {
+        while (true) {
+            val jobs = scope.coroutineContext.job.children.filter { it !== toast }.toList()
+            if (jobs.isEmpty()) return
+            jobs.joinAll()
         }
     }
 

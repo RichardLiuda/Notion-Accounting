@@ -4,7 +4,11 @@ import accounting.model.Appearance
 import accounting.ui.Pages
 import java.util.IdentityHashMap
 
-internal class GlassPresenter(val model: MobileModel) {
+internal class GlassPresenter(val model: MobileModel, private val tile: TileEntry? = null) {
+    val floating
+        get() = tile != null
+
+    private val tileRoot = Destination("quickTile", "快捷记账")
     private val roots =
         listOf(
             Destination("quick", "添加交易"),
@@ -16,7 +20,9 @@ internal class GlassPresenter(val model: MobileModel) {
     private var bookKey = ""
     private var layoutGeneration = 0L
 
-    fun render(): GlassPage {
+    fun render(): GlassPage = renderContent(true)
+
+    private fun renderContent(includeOverlay: Boolean): GlassPage {
         val session = model.session
         val key = session.book?.settings?.bookId.orEmpty() + "/" + session.demo
         if (key != bookKey) {
@@ -26,14 +32,20 @@ internal class GlassPresenter(val model: MobileModel) {
         }
         // Drop dismissed editors immediately, in particular any in-memory login forms.
         memory.keys.removeAll { page ->
-            page !== model.modal &&
+            page !== tileRoot &&
+                page !== model.modal &&
                 roots.none { it === page } &&
                 model.stacks.none { stack -> stack.any { it === page } }
         }
-        val destination = model.modal ?: model.stack.lastOrNull() ?: roots[model.tab]
+        val destination =
+            if (floating) tileRoot else model.modal ?: model.stack.lastOrNull() ?: roots[model.tab]
         val store = memory.getOrPut(destination) { GlassMemory() }
-        return GlassPage(model, destination.route, destination.title, store).apply {
-            val overlay = store.overlay
+        val overlay = if (includeOverlay) store.overlay else null
+        return GlassPage(model, destination.route, destination.title, store, overlay).apply {
+            if (tile != null) {
+                title = tile.title
+                onBack { if (!session.saving) tile.dismiss() }
+            }
             when {
                 session.failure -> {
                     title = "无法打开账本"
@@ -45,6 +57,7 @@ internal class GlassPresenter(val model: MobileModel) {
                     hint("正在打开本地账本")
                 }
                 overlay != null -> overlay(overlay)
+                tile != null -> tileScreen(tile)
                 route == "quick" -> quickScreen()
                 notionScreen(route) -> Unit
                 !otherScreen(route) -> unavailable()
@@ -54,6 +67,7 @@ internal class GlassPresenter(val model: MobileModel) {
 
     fun flags(page: GlassPage): String =
         when {
+            floating -> "root,quick,popup"
             model.modal != null -> "modal"
             model.stack.isNotEmpty() -> "push"
             page.route == "quick" -> "root,quick"
@@ -61,7 +75,13 @@ internal class GlassPresenter(val model: MobileModel) {
         }
 
     fun frame(page: GlassPage): Array<Array<String>> {
-        val destination = model.modal ?: model.stack.lastOrNull() ?: roots[model.tab]
+        // Keep the actual editor or list underneath the alert, even when Android
+        // recreates the window while the confirmation is open.
+        page.alertRow()?.let {
+            return frame(renderContent(false)) + it
+        }
+        if (floating)
+            return page.finish(flags(page), 0, page.overlayVisible, layoutGeneration, emptyList())
         // Recreating a window on a nested page must also restore the labels for
         // long-press Back. Only send the titles, never routes or editor data.
         val parents =
@@ -73,7 +93,7 @@ internal class GlassPresenter(val model: MobileModel) {
         return page.finish(
             flags(page),
             model.stack.size + if (model.modal == null) 0 else 1,
-            memory[destination]?.overlay != null,
+            page.overlayVisible,
             layoutGeneration,
             parents,
         )
