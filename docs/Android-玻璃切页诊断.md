@@ -2,7 +2,9 @@
 
 适用于 Android 2.2.4 及以上版本。日志只写入 Android Logcat。应用不生成日志文件，也不上传日志。
 
-## 在 Android Studio 调试 2.2.5
+## 在 Android Studio 调试 2.2.6
+
+先读 [2.2.5 的真机对照数据](移动端验证.md#android-225-真机切页)。2.2.6 沿用相同计时点，付款提醒设置页在切页日志里标为 `paymentAlerts`。不要收集整机通知日志或用真实交易复现故障。
 
 选择 **Notion Accounting Dev**，在 Logcat 输入以下条件。若应用已运行，可在 Android Studio 选择 **Attach Debugger to Android Process** 并选中 `com.RichardLiu.notionaccounting.dev`。正式版与 Dev 数据独立，Dev 会显示自己的本机账本。
 

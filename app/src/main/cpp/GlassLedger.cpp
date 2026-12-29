@@ -116,13 +116,18 @@ struct Block {
                 return false;
             Row comparable = rows[i];
             comparable.value = r.value;
+            if (r.kind == "category") {
+                comparable.icon = r.icon;
+                comparable.tone = r.tone;
+            }
             if (comparable != r || (r.kind == "segment" && (r.index() < 0 || rows[i].index() < 0)))
                 return false;
         }
         return true;
     }
 
-    void refresh(const std::vector<Row> &next, bool animated) {
+    void refresh(const std::vector<Row> &next, const Style &style) {
+        const bool animated = !style.reduced;
         if (surface.outer)
             for (size_t i = 0; i < rows.size(); ++i) {
                 const auto &item = next[i];
@@ -132,7 +137,9 @@ struct Block {
                                       [&](auto &target) { return target.key == item.key; });
                 if (t == targets.end())
                     continue;
-                if (item.kind == "input" || item.kind == "category") {
+                if (auto category = std::dynamic_pointer_cast<CategoryControl>(t->anchor)) {
+                    category->bind(style, item);
+                } else if (item.kind == "input" || item.kind == "category") {
                     // Preserve the composing text and any touch already held on the
                     // category row while Kotlin updates its default after a switch.
                     if (t->editable)
@@ -665,7 +672,7 @@ class Body final : public View, public ScrollViewDelegate {
                 if (auto *stats = SceneMetrics::current)
                     stats->reused += static_cast<int>(batch.size());
                 group = std::move(old[n]);
-                group.refresh(batch, !style_.reduced);
+                group.refresh(batch, style_);
             } else {
                 if (auto *stats = SceneMetrics::current)
                     stats->measured += static_cast<int>(batch.size());
@@ -761,23 +768,35 @@ class Screen final : public ViewController {
         auto result = std::make_shared<Screen>();
         result->glyphs_ = glyphs;
         result->send_ = std::move(send);
-        result->navigationItem()->setBackButtonTitle("返回");
+        // Keep UiUi's own button, long press and interactive pop. Android has
+        // no bundled system chevron. The bar picks up this template before
+        // fitting its circular platter and mirrors it for right-to-left UI.
+        auto back = std::make_shared<BarButtonItem>();
+        back->setImage(glyphs->icon("Left", 28));
+        result->navigationItem()->setBackBarButtonItem(std::move(back));
+        result->navigationItem()->setBackButtonDisplayMode(BackButtonDisplayMode::Minimal);
         result->body_ = std::make_shared<Body>();
         result->body_->install(result->body_);
         result->setView(result->body_);
         return result;
     }
 
+    void setNavigationTitle(const std::string &name) {
+        if (title() != name) {
+            setTitle(name);
+            navigationItem()->backBarButtonItem()->setTitle(name);
+        }
+    }
+
     void bind(const Page &page, bool root, bool close) {
         SceneMetrics::Timer timing(&SceneMetrics::bindUs);
+        setNavigationTitle(page.header.title);
         if (page_ == page && root == root_ && close == close_)
             return;
         const auto previous = page_.header.key;
         page_ = page;
         root_ = root;
         close_ = close;
-        if (title() != page.header.title)
-            setTitle(page.header.title);
         navigationItem()->setLargeTitleDisplayMode(root ? LargeTitleDisplayMode::Inline
                                                         : LargeTitleDisplayMode::Never);
         std::vector<Row> controls;
@@ -810,32 +829,6 @@ class Screen final : public ViewController {
 
     std::shared_ptr<Body> body() const { return body_; }
 
-    bool updateBackIndicator() {
-        if (root_ || close_)
-            return false;
-        auto navigation = navigationController();
-        if (!navigation || navigation->topViewController().get() != this)
-            return false;
-        // Keep the real back button. Replacing it with a leading item also
-        // disables UiUi's interactive pop and its navigation history menu.
-        const auto bar = navigation->navigationBar();
-        const auto size = bar->bounds().size;
-        const bool rtl = bar->isRightToLeft();
-        const auto image = glyphs_->icon(rtl ? "Right" : "Left", 24);
-        auto target = bar->hitTest({rtl ? size.width - 43 : 43, std::min(22., size.height / 2)});
-        while (target && target != bar) {
-            if (auto button = std::dynamic_pointer_cast<Button>(target)) {
-                if (image && button->currentImage() != image) {
-                    button->setImage(image);
-                    return true;
-                }
-                break;
-            }
-            target = target->superview();
-        }
-        return false;
-    }
-
     std::vector<Node> nodes() {
         std::vector<Node> result;
         if (auto nav = navigationController()) {
@@ -855,9 +848,15 @@ class Screen final : public ViewController {
                 return Rect{bounds.origin.x + x - width / 2, bounds.origin.y + center - 22, width, 44};
             };
             const bool rtl = bar->isRightToLeft();
-            if (!root_ && !close_)
-                result.push_back({"back", {}, hit(rtl ? bounds.size.width - 43 : 43, 60)});
-            const double leading = root_ || close_ ? 18 : 85;
+            const auto safe = bar->safeAreaInsets();
+            const double inset = nav->systemMinimumLayoutMargins().leading + (rtl ? safe.right : safe.left);
+            if (!root_ && !close_) {
+                // The control's own frame is 36pt. UiUi extends its hit slot
+                // by 4pt on every side to cover the entire glass platter.
+                const auto x = rtl ? bounds.size.width - inset - 44 : inset;
+                result.push_back({"back", {}, {bounds.origin.x + x, bounds.origin.y, 44, 44}});
+            }
+            const double leading = inset + (root_ || close_ ? 0 : 56);
             const double trailing = 18 + 44 * controls_.size();
             const Rect fallback{bounds.origin.x + (rtl ? trailing : leading), bounds.origin.y,
                                 std::max(1., bounds.size.width - leading - trailing), bounds.size.height};
@@ -908,17 +907,18 @@ class GlassLedger::State final : public NavigationControllerDelegate,
         return navigation;
     }
 
-    void didShow(NavigationController &nav, const std::shared_ptr<ViewController> &page, bool) override {
+    void didShow(NavigationController &nav, const std::shared_ptr<ViewController> &, bool) override {
         if (&nav != main.get() && &nav != sheet.get())
             return;
-        if (auto screen = std::dynamic_pointer_cast<Screen>(page))
-            screen->updateBackIndicator();
         auto &expected = (&nav == main.get()) ? mainDepth : sheetDepth;
         const int count = static_cast<int>(nav.viewControllers().size()) - 1;
         if (count < expected) {
+            const int popped = expected - count;
             expected = count;
             pending.reset();
-            send(Node{"back", {}, {}});
+            // One history selection makes one model change, even when it
+            // skips several pages. Sheet dismissal remains a single back.
+            send(Node{"back", &nav == main.get() && popped > 1 ? std::to_string(popped) : "", {}});
         }
     }
 
@@ -930,8 +930,6 @@ class GlassLedger::State final : public NavigationControllerDelegate,
     bool reconcile() {
         if (!main)
             return false;
-        // Finish with one stable pass. During a transition the bar deliberately
-        // rejects hit testing, even on the frame that invokes didShow.
         if (main->isTransitioning() || (sheet && sheet->isTransitioning()))
             return true;
         if (sheet && !main->presentedViewController()) {
@@ -948,14 +946,12 @@ class GlassLedger::State final : public NavigationControllerDelegate,
                 pending.reset();
                 return menu->moving();
             }
-            if (menu->close(!pending->reduceMotion))
+            if (menu->close(!pending->reduceMotion, &*pending))
                 return true;
             menu.reset();
         }
-        if (!pending) {
-            const auto visible = current();
-            return visible && visible->updateBackIndicator();
-        }
+        if (!pending)
+            return false;
         if (main->appearanceState() != AppearanceState::Appeared)
             return true;
         const auto &header = pending->header;
@@ -1030,12 +1026,10 @@ class GlassLedger::State final : public NavigationControllerDelegate,
         if (actual > next) {
             auto destination = std::dynamic_pointer_cast<Screen>(nav->viewControllers().at(next));
             destination->bind(*pending, root, close);
-            pending.reset();
             nav->popToViewController(destination, animated);
         } else if (actual < next) {
             auto destination = Screen::create(glyphs, send);
             destination->bind(*pending, root, close);
-            pending.reset();
             if (actual + 1 == next)
                 nav->pushViewController(destination, animated);
             else {
@@ -1048,8 +1042,17 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             }
         } else {
             current()->bind(*pending, root, close);
-            pending.reset();
         }
+        // Kotlin can restore a deep stack without first rendering its parents.
+        // Its header includes their current titles from root to nearest parent.
+        if (!wantsSheet) {
+            const auto &stack = nav->viewControllers();
+            for (size_t i = 0; i + 1 < stack.size() && 4 + i < header.extras.size(); ++i) {
+                if (!header.extras[4 + i].empty())
+                    std::static_pointer_cast<Screen>(stack[i])->setNavigationTitle(header.extras[4 + i]);
+            }
+        }
+        pending.reset();
         return false;
     }
 

@@ -1,5 +1,8 @@
 // CPU-only scene tests for the Android UI. No Vulkan, activity or ledger storage.
 #include "GlassLedger.h"
+#include "CategoryPalette.h"
+#include "Source/Menus/ContextMenu/Internal/ContextMenuView.h"
+#include "Source/Views/NavigationBar/Internal/PlatterContainerView.h"
 #include "Path/PathValidity.h"
 #include "Rendering/SceneSnapshot.h"
 #include "Scene/LayerOutput.h"
@@ -172,6 +175,8 @@ struct Scene {
         throw std::runtime_error("no navigation button under target " + id);
     }
 };
+
+#include "NavigationChecks.h"
 
 Page quick() {
     return {{"page", "quick", "添加交易", "0", "", "", "", "root,quick", "", {"0", "0"}},
@@ -509,6 +514,94 @@ void anchoredChoices(Scene &s) {
     require(s.ledger.root()->presentedViewController() != nullptr, "long labels need a full sheet");
     checkSheetHeader(s, "food");
     s.tap("food");
+    s.show(home);
+}
+
+void categoryPalette() {
+    Scene s;
+    Page home = quick();
+    home.rows[2].value = "0";
+    home.rows[4].value = "工资";
+    home.rows[4].icon = "Wallet";
+    home.rows[4].tone = "green";
+    s.show(home);
+    const auto row = s.node("category").bounds;
+    const auto amount = s.node("amount").bounds;
+    const auto before = visibleGlass(s.window);
+    const auto source = std::dynamic_pointer_cast<ledger::rows::CategoryControl>(
+        s.window->hitTest({row.origin.x + row.size.width - 62, row.origin.y + row.size.height / 2}));
+    require(source && source->subviews().size() == 2, "missing quick category control");
+    const auto oldWidth = source->subviews().back()->bounds().size.width;
+    auto picker = Page{{"page", "quick/overlay", "分类", "0", "", "", "", "root,quick,category",
+                        "", {"0", "1", "category"}}};
+    for (const auto &name : {"工资", "奖金", "兼职", "利息", "投资收益", "礼金", "其他"})
+        picker.rows.push_back({"line", name, name, picker.rows.empty() ? "✓" : "", "", "Coin",
+                               "green", "tap,plain", "g"});
+    const auto panel = [&]() -> std::shared_ptr<VisualEffectView> {
+        for (const auto &child : s.window->subviews())
+            if (auto palette = std::dynamic_pointer_cast<ledger::rows::CategoryPalette>(child))
+                for (const auto &surface : palette->subviews())
+                    if (auto glass = std::dynamic_pointer_cast<VisualEffectView>(surface))
+                        return glass;
+        throw std::runtime_error("missing category glass");
+    };
+    s.tap("category");
+    s.ledger.update(picker);
+    s.advance(4);
+    const auto opening = panel()->bounds();
+    require(s.ledger.nodes().empty() && source->subviews().back()->isHidden(),
+            "opening must hide the value and block premature input");
+    s.validateComposition();
+    s.advance(75);
+    const auto full = panel()->bounds();
+    require(opening.size.width > oldWidth && opening.size.width < full.size.width &&
+                opening.size.height > 36 && opening.size.height < full.size.height,
+            "the glass must actually expand from the category");
+    require(visibleGlass(s.window) == before + 1 && !s.ledger.root()->presentedViewController(),
+            "the grid requires exactly one anchored material");
+    const auto first = s.node("工资").bounds, last = s.node("其他").bounds;
+    require(first.size.width >= 44 && first.size.height >= 44 && last.origin.y > first.origin.y &&
+                s.node("利息").bounds.origin.y == first.origin.y &&
+                s.node("投资收益").bounds.origin.x > first.origin.x &&
+                s.node("back").bounds.size.height >= 44, "unbalanced or inaccessible income palette");
+    s.tap("其他", {}, true);
+    s.tap("投资收益");
+    home.rows[4].value = "投资收益";
+    home.rows[4].icon = "Chart";
+    s.ledger.update(home);
+    s.advance(4);
+    const auto closing = panel()->bounds();
+    require(s.ledger.nodes().empty() && closing.size.width < full.size.width &&
+                closing.size.height < full.size.height && closing.size.height > 36,
+            "selection skipped the return animation");
+    s.validateComposition();
+    s.advance(96);
+    require(s.node("amount").bounds == amount && s.node("category").bounds == row &&
+                source->subviews().back()->bounds().size.width > oldWidth &&
+                !source->subviews().back()->isHidden() && visibleGlass(s.window) == before,
+            "wider selected value changed the form or leaked glass");
+    picker.rows[0].value.clear();
+    picker.rows[4].value = "✓";
+    s.ledger.update(picker);
+    s.advance(3);
+    const auto midway = panel()->bounds();
+    s.ledger.update(home);
+    s.advance(1);
+    require(panel()->bounds().size.width < full.size.width && midway.size.width < full.size.width,
+            "an interrupted opening jumped to the end");
+    s.advance(96);
+    require(!source->subviews().back()->isHidden() && visibleGlass(s.window) == before,
+            "quick reversal orphaned the capsule");
+    picker.reduceMotion = true;
+    s.ledger.update(picker);
+    s.advance(2);
+    s.tap("back");
+    s.show(home);
+    require(visibleGlass(s.window) == before, "outside tap left a palette behind");
+    picker.rows[0].title = "这个自定义分类有一个较长的名字，完整内容必须在滚动列表里显示";
+    picker.scale = 1.8;
+    s.show(picker);
+    require(s.ledger.root()->presentedViewController() != nullptr, "large category needs scrolling");
     s.show(home);
 }
 
@@ -889,6 +982,8 @@ void compactCalendar(Scene &s) {
 int main() {
     try {
         pathPrecision();
+        navigationChecks();
+        categoryPalette();
         Scene s;
         quickCapture(s);
         actionMotion(s);

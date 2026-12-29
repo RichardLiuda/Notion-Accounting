@@ -16,6 +16,7 @@ set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
 # Keep the gallery and its resources out of the app.
 add_compile_options(-g0)
 add_subdirectory("${DEPS}/UiUi" "uiui" EXCLUDE_FROM_ALL)
+include(UiUiNavigation.cmake)
 
 if(ANDROID)
     include(IPRPresentation.cmake)

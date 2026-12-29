@@ -62,11 +62,20 @@ internal class GlassPresenter(val model: MobileModel) {
 
     fun frame(page: GlassPage): Array<Array<String>> {
         val destination = model.modal ?: model.stack.lastOrNull() ?: roots[model.tab]
+        // Recreating a window on a nested page must also restore the labels for
+        // long-press Back. Only send the titles, never routes or editor data.
+        val parents =
+            if (model.stack.isEmpty() || model.modal != null || page.overlayVisible) emptyList()
+            else buildList {
+                add(roots[model.tab].title)
+                for (i in 0 until model.stack.lastIndex) add(model.stack[i].title)
+            }
         return page.finish(
             flags(page),
             model.stack.size + if (model.modal == null) 0 else 1,
             memory[destination]?.overlay != null,
             layoutGeneration,
+            parents,
         )
     }
 

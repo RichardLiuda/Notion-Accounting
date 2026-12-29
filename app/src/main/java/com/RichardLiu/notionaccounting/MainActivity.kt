@@ -14,6 +14,13 @@ import androidx.lifecycle.lifecycleScope
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.*
 
+private const val QUICK_ENTRY = "com.RichardLiu.notionaccounting.QuickEntry"
+
+internal fun quickEntryIntent(context: Context) =
+    Intent()
+        .setClassName(context, QUICK_ENTRY)
+        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
 open class MainActivity : ComponentActivity() {
     internal open val model: MobileModel by viewModels()
     private val save =
@@ -74,6 +81,30 @@ open class MainActivity : ComponentActivity() {
             if (granted) model.alerts(model.pendingAlerts, false) else model.session.alertsDenied()
         }
 
+    private var requestedPosting = false
+    private val askPayment =
+        registerForActivityResult(RequestPermission()) {
+            model.refreshPaymentStatus()
+        }
+
+    private fun paymentSettings(option: PaymentSetting) {
+        if (!model.paymentStatus.enabled) return
+        if (
+            option == PaymentSetting.ALERTS &&
+                Build.VERSION.SDK_INT >= 33 &&
+                !model.paymentStatus.notifications &&
+                !requestedPosting
+        ) {
+            requestedPosting = true
+            askPayment.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        for (target in PaymentReminders.settings(this, option)) {
+            if (runCatching { startActivity(target) }.isSuccess) return
+        }
+        model.paymentSettingsError = "请在系统设置中搜索“通知使用权”或“应用通知”，选择 Notion Accounting。"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -89,7 +120,11 @@ open class MainActivity : ComponentActivity() {
         model.alertRequest = {
             if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        if (savedInstanceState == null) reminder(intent)
+        model.tileRequest = {
+            requestQuickEntryTile(this) { message -> model.session.notifyUser(message) }
+        }
+        model.paymentRequest = ::paymentSettings
+        if (savedInstanceState == null) handleLaunch(intent)
         model.copyText = { label, text ->
             getSystemService(android.content.ClipboardManager::class.java)
                 .setPrimaryClip(android.content.ClipData.newPlainText(label, text))
@@ -141,15 +176,22 @@ open class MainActivity : ComponentActivity() {
         super.onResume()
         // Returning from the local picker must not trigger foreground synchronization.
         if (model.modal?.route != "connect/legacy") model.session.foreground()
+        model.refreshPaymentStatus()
         glass?.resume()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        reminder(intent)
+        handleLaunch(intent)
     }
 
-    private fun reminder(intent: Intent) {
+    private fun handleLaunch(intent: Intent) {
+        if (intent.component?.className == QUICK_ENTRY) {
+            val ticket = intent.getStringExtra(PaymentReminders.EXTRA)
+            intent.removeExtra(PaymentReminders.EXTRA)
+            model.openQuickEntry(glass?.page, ticket)
+            return
+        }
         intent.getStringExtra(ReminderReceiver.EXTRA)?.let { model.session.openReminder(it) }
         intent.removeExtra(ReminderReceiver.EXTRA)
     }
@@ -163,6 +205,8 @@ open class MainActivity : ComponentActivity() {
         model.saveRequest = null
         model.loadRequest = null
         model.alertRequest = null
+        model.tileRequest = null
+        model.paymentRequest = null
         super.onDestroy()
     }
 }

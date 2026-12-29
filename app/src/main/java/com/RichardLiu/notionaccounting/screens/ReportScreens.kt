@@ -9,15 +9,112 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.daysUntil
 import kotlinx.datetime.number
 
+// Only derived amounts, counts, labels and dates survive a render. In particular, neither the
+// period's subList (which retains every entry) nor a callback may escape into these values.
+private class ReportValues(
+    val totals: Totals,
+    val pending: Map<String, Long>,
+    val missing: Map<String, Long>,
+    val expenses: List<Pair<String, Long>>,
+    val incomes: List<Pair<String, Long>>,
+    val trend: List<Pair<LocalDate, Totals>>,
+    val occupiedDays: Set<LocalDate>,
+    val exchange: ExchangeValues?,
+)
+
+private class ExchangeValues(
+    val count: Int,
+    val spread: Long,
+    val missing: Int,
+    val change: Long?,
+)
+
+// Book.entries is newest first. Search for insertion points on either side of all equal dates
+// so a narrow range need not scan an entire imported ledger.
+private fun Book.entriesIn(span: Span): List<Entry> {
+    val first = entries.binarySearch { if (it.date > span.end) -1 else 1 }.inv()
+    val end = entries.binarySearch(fromIndex = first) { if (it.date >= span.start) -1 else 1 }.inv()
+    return entries.subList(first, end)
+}
+
+private fun Book.reportValues(span: Span): ReportValues {
+    val rows = entriesIn(span)
+    val monthly = span.start.daysUntil(span.end) > 61
+    val buckets = linkedMapOf<LocalDate, MutableList<Entry>>()
+    val incomes = mutableListOf<Entry>()
+    val expenses = mutableListOf<Entry>()
+    val pending = linkedMapOf<String, Long>()
+    val missing = linkedMapOf<String, Long>()
+    var transfers = 0
+    var spreadTotal = 0L
+    var unquoted = 0
+    for (entry in rows) {
+        val date = if (monthly) entry.date.monthStart() else entry.date
+        buckets.getOrPut(date) { mutableListOf() }.add(entry)
+        when {
+            entry.pending -> addUnreported(pending, entry)
+            entry.direction == Direction.INCOME -> incomes.add(entry)
+            else -> expenses.add(entry)
+        }
+        if (entry.transfer) {
+            transfers++
+            val difference = spread(entry)
+            if (difference == null) unquoted++ else spreadTotal += difference
+        }
+    }
+    // The same model totals drive the headline and both directions of the trend. Only inspect
+    // individual quotes again in buckets for which the model found a missing conversion.
+    val byDate = buckets.mapValues { (_, entries) ->
+        val totals = totals(entries)
+        if (totals.missing > 0) {
+            for (entry in entries)
+                if (!entry.pending && reported(entry) == null) addUnreported(missing, entry)
+        }
+        totals
+    }
+    val totals =
+        Totals(
+            income = byDate.values.sumOf { it.income },
+            expense = byDate.values.sumOf { it.expense },
+            pending = byDate.values.sumOf { it.pending },
+            missing = byDate.values.sumOf { it.missing },
+            posted = byDate.values.sumOf { it.posted },
+        )
+    val exchange =
+        if (transfers > 0 || accounts.any { it.currency != settings.base })
+            ExchangeValues(transfers, spreadTotal, unquoted, revaluation(span))
+        else null
+    val expenseTags = breakdown(expenses, false)
+    val incomeTags = breakdown(incomes, true)
+    val trend =
+        if (span.start == span.end || (expenseTags.isEmpty() && incomeTags.isEmpty())) emptyList()
+        else {
+            val start = if (monthly) span.start.monthStart() else span.start
+            generateSequence(start) { if (monthly) it.monthShift(1) else it.shift(1) }
+                .takeWhile { it <= span.end }
+                .map { it to (byDate[it] ?: Totals()) }
+                .toList()
+        }
+    val occupiedDays = if (monthly) emptySet() else byDate.keys.toSet()
+    return ReportValues(
+        totals, pending, missing, expenseTags, incomeTags, trend, occupiedDays, exchange,
+    )
+}
+
+private fun Book.addUnreported(amounts: MutableMap<String, Long>, entry: Entry) {
+    val source = if (entry.transfer) entry.feeAccount ?: entry.account else entry.account
+    val code = account(source).currency
+    val amount = if (entry.transfer) -entry.fee else entry.signed
+    amounts[code] = amounts.getOrDefault(code, 0L) + amount
+}
+
 internal fun GlassPage.reportScreen() {
     val b = s.current
     val span = s.span()
     val range = s.range
     val base = b.settings.base
-    val entries = b.entries.filter { it.date in span }
-    val pending = entries.filter { it.pending }
-    val missing = entries.filter { !it.pending && b.reported(it) == null }
-    val transfers = entries.filter { it.transfer }
+    val report = rememberBookValue("report", b, span.start, span.end) { b.reportValues(span) }
+    val totals = report.totals
     fun custom() = s.host.open("range", "自选期间", true)
     top("期间明细", "Bars") { s.host.open("reportList/all", "期间明细", false) }
     segment(Range.entries.map { it.label }, range.ordinal) { index ->
@@ -34,32 +131,32 @@ internal fun GlassPage.reportScreen() {
             if (candidate.year in 1900..2200) s.reportDate = candidate
         }
     }
-    summary(b.totals(entries), "期间结余")
+    summary(totals, "期间结余")
     group {
-        if (pending.isNotEmpty()) {
-            line("待到账", "${pending.size} 笔", b.unreported(pending, s.mask), "Clock", "orange") {
+        if (totals.pending > 0) {
+            line("待到账", "${totals.pending} 笔", report.pending.unreported(s.mask), "Clock", "orange") {
                 s.host.open("reportList/pending", "待到账", false)
             }
         }
-        if (missing.isNotEmpty()) {
-            line("待折算", "${missing.size} 笔", b.unreported(missing, s.mask), "Swap", "orange") {
+        if (totals.missing > 0) {
+            line("待折算", "${totals.missing} 笔", report.missing.unreported(s.mask), "Swap", "orange") {
                 s.host.open("reportList/missing", "待折算", false)
             }
         }
-        line("全部明细", "${entries.size} 笔", icon = "Book") {
+        line("全部明细", "${totals.posted + totals.pending} 笔", icon = "Book") {
             s.host.open("reportList/all", "期间明细", false)
         }
     }
     section("收支概览")
     val income = s.incomeChart
     segment(listOf("支出", "收入"), if (income) 1 else 0) { s.incomeChart = it == 1 }
-    val tags = b.breakdown(entries, income)
+    val tags = if (income) report.incomes else report.expenses
     if (tags.isEmpty()) {
         hint(if (income) "这个期间还没有已折算收入。" else "这个期间还没有已折算支出。")
     } else {
-        trend(span, entries, income)
+        trend(span, report.trend, income)
         section("分类排行")
-        val total = tags.sumOf { it.second }
+        val total = if (income) totals.income else totals.expense
         paged(tags, "rank:$income") { rows ->
             group {
                 for ((tag, value) in rows) {
@@ -83,12 +180,14 @@ internal fun GlassPage.reportScreen() {
     if (range == Range.MONTH || range == Range.DAY) {
         section("收支日历")
         val month = s.reportDate
+        val first = month.monthStart()
         val occupied =
-            b.entries
-                .asSequence()
-                .map { it.date }
-                .filter { it.month == month.month && it.year == month.year }
-                .toSet()
+            rememberBookValue("reportCalendar", b, first) {
+                // A monthly report already has one bucket per occupied day, including pending
+                // entries. A single-day report still needs all the dots for the surrounding month.
+                if (range == Range.MONTH) report.occupiedDays
+                else b.entriesIn(Span(first, month.monthEnd())).mapTo(mutableSetOf()) { it.date }
+            }
         group {
             dayGrid(
                 month,
@@ -100,54 +199,33 @@ internal fun GlassPage.reportScreen() {
         }
         hint("带圆点的日期有流水，轻点日期可查看明细。")
     }
-    if (transfers.isNotEmpty() || b.accounts.any { it.currency != base }) {
+    report.exchange?.let { exchange ->
         section("转账与换汇")
-        val spreads = transfers.mapNotNull { b.spread(it) }
-        val change = b.revaluation(span)
         group {
-            line("转账", "${transfers.size} 笔", "仅手续费计入支出", "Swap") {
+            line("转账", "${exchange.count} 笔", "仅手续费计入支出", "Swap") {
                 s.host.open("reportList/moves", "转账明细", false)
             }
             line(
                 "成交价差",
-                s.display(spreads.sum(), base),
-                if (spreads.size < transfers.size) "${transfers.size - spreads.size} 笔缺少估值报价"
+                s.display(exchange.spread, base),
+                if (exchange.missing > 0) "${exchange.missing} 笔缺少估值报价"
                 else "按转账时的报表报价估值",
             )
-            line("重估变动", change?.let { s.display(it, base) } ?: "缺少报价", "外币估值变化不计入收支")
+            line("重估变动", exchange.change?.let { s.display(it, base) } ?: "缺少报价", "外币估值变化不计入收支")
         }
     }
 }
 
-private fun Book.unreported(entries: List<Entry>, hidden: Boolean): String {
+private fun Map<String, Long>.unreported(hidden: Boolean): String {
     if (hidden) return "金额已隐藏"
-    return entries
-        .groupBy { account(if (it.transfer) it.feeAccount ?: it.account else it.account).currency }
-        .entries
-        .joinToString(" · ") { (code, rows) ->
-            "${Money.text(rows.sumOf { if (it.transfer) -it.fee else it.signed }, code)} $code"
-        }
+    return entries.joinToString(" · ") { (code, amount) -> "${Money.text(amount, code)} $code" }
 }
 
-private fun GlassPage.trend(span: Span, rows: List<Entry>, income: Boolean) {
-    val b = s.current
-    val base = b.settings.base
+private fun GlassPage.trend(span: Span, series: List<Pair<LocalDate, Totals>>, income: Boolean) {
+    if (series.size < 2) return
+    val base = s.current.settings.base
     val monthly = span.start.daysUntil(span.end) > 61
-    val size =
-        if (monthly) {
-            (span.end.year - span.start.year) * 12 + span.end.month.number -
-                span.start.month.number + 1
-        } else span.start.daysUntil(span.end) + 1
-    val grouped = rows.groupBy { if (monthly) it.date.monthStart() else it.date }
-    val series =
-        (0 until size).map { offset ->
-            val date =
-                if (monthly) span.start.monthStart().monthShift(offset)
-                else span.start.shift(offset)
-            val totals = b.totals(grouped[date].orEmpty())
-            date to if (income) totals.income else totals.expense
-        }
-    if (series.isEmpty()) return
+    fun amount(totals: Totals) = if (income) totals.income else totals.expense
     fun label(date: LocalDate): String =
         if (monthly) "${date.year}年${date.month.number}月" else date.chineseDay()
     fun details(day: LocalDate) {
@@ -157,36 +235,39 @@ private fun GlassPage.trend(span: Span, rows: List<Entry>, income: Boolean) {
             false,
         )
     }
-    val key = "${span.start}/${span.end}/$income"
+    // Remember the last selection on each side without growing a map of visited periods.
+    val key = "reportSelection:$income"
+    val period = "${span.start}/${span.end}"
+    val selection = state[key]?.takeIf { state["$key:period"] == period }
     val selected =
-        series.indexOfFirst { it.first.toString() == state["selected:$key"] }.takeIf { it >= 0 }
-            ?: series.indices.maxBy { abs(series[it].second) }
+        selection?.let { day -> series.indexOfFirst { it.first.toString() == day }.takeIf { it >= 0 } }
+            ?: series.indices.maxBy { abs(amount(series[it].second)) }
     val focus = series[selected]
     val tone = if (income) "green" else "blue"
-    if (!s.mask && size > 1) {
-        val visible = series.chunked(31)[selected / 31]
+    if (!s.mask) {
+        val start = selected / 31 * 31
+        val visible = series.subList(start, minOf(start + 31, series.size))
         val title = if (income) "收入趋势" else "支出趋势"
         chart(
             title,
             visible.map { (day, _) -> if (monthly) "${day.month.number}月" else "${day.day}日" },
-            visible.map { Money.text(it.second, base, grouped = false) },
+            visible.map { Money.text(amount(it.second), base, grouped = false) },
             tone,
         )
-        if (size > visible.size)
+        if (series.size > visible.size)
             hint("${label(visible.first().first)} 至 ${label(visible.last().first)}，切换日期可查看其他时段。")
     }
-    if (size > 1) {
-        group {
-            picker(
-                if (monthly) "查看月份" else "查看日期",
-                focus.first.toString(),
-                series.map { (date, _) -> date.toString() to label(date) },
-            ) {
-                state["selected:$key"] = it
-            }
-            line(label(focus.first), s.display(focus.second, base), "查看明细", "Chart", tone) {
-                details(focus.first)
-            }
+    group {
+        picker(
+            if (monthly) "查看月份" else "查看日期",
+            focus.first.toString(),
+            series.map { (date, _) -> date.toString() to label(date) },
+        ) {
+            state["$key:period"] = period
+            state[key] = it
+        }
+        line(label(focus.first), s.display(amount(focus.second), base), "查看明细", "Chart", tone) {
+            details(focus.first)
         }
     }
 }
@@ -195,7 +276,7 @@ internal fun GlassPage.reportDetailScreen() {
     val b = s.current
     val arg = route.substringAfter('/')
     val span = s.span()
-    val period = b.entries.filter { it.date in span }
+    val period = b.entriesIn(span)
     val entries =
         when (route.substringBefore('/')) {
             "reportDay" -> b.entries.filter { it.date.toString() == arg }

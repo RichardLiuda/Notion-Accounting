@@ -151,6 +151,7 @@ class Pen {
 
 constexpr int density = 4;
 constexpr auto bars = "M3 6 H3.4 M8 6 H21 M3 12 H3.4 M8 12 H21 M3 18 H3.4 M8 18 H21";
+constexpr auto chevrons = "M5.5 9 L12 3 L18.5 9 M5.5 15 L12 21 L18.5 15";
 
 } // namespace
 
@@ -160,7 +161,9 @@ ImagePtr Glyphs::icon(std::string name, int points) {
     const auto key = name + "/" + std::to_string(points);
     if (const auto it = cache_.find(key); it != cache_.end())
         return it->second;
-    const auto path = name == "bars" || name == "list" ? bars : path_(name);
+    const auto path = name == "bars" || name == "list" ? bars
+                      : name == "chevrons"             ? chevrons
+                                                       : path_(name);
     if (path.empty())
         return nullptr;
     const int side = density * points;

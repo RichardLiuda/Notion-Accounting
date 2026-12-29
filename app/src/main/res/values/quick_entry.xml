@@ -1,0 +1,11 @@
+<resources>
+    <string name="quick_entry_tile_label">快捷记账</string>
+    <string name="quick_entry_tile_added">已将“快捷记账”添加到控制中心</string>
+    <string name="quick_entry_tile_already_added">控制中心已有“快捷记账”</string>
+    <string name="quick_entry_tile_pending">请先处理系统的添加提示</string>
+    <string name="quick_entry_tile_manual">下拉展开控制中心（快捷设置），点“编辑”添加“快捷记账”。</string>
+    <string name="payment_listener_label">Notion Accounting 付款提醒</string>
+    <string name="payment_channel">付款提醒</string>
+    <string name="payment_title">有一笔付款待记账</string>
+    <string name="payment_body">轻点核对金额、账户和分类，确认后才会记账</string>
+</resources>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "LedgerRows.h"
+#include "CategoryPalette.h"
 
 namespace ledger::rows {
 
@@ -11,6 +11,15 @@ class ChoiceMenu final {
   public:
     static std::unique_ptr<ChoiceMenu> present(const ViewPtr &parent, Rect source, const Style &style,
                                                const Page &page) {
+        if (page.header.has("category")) {
+            auto menu = std::make_unique<ChoiceMenu>();
+            menu->palette_ = CategoryPalette::present(parent, source, style, page, menu->targets_);
+            if (!menu->palette_)
+                return {};
+            menu->header_ = page.header;
+            menu->host_ = menu->palette_;
+            return menu;
+        }
         const auto insets = parent->safeAreaInsets();
         const auto size = parent->bounds().size;
         const auto top = insets.top + 10;
@@ -84,11 +93,15 @@ class ChoiceMenu final {
     }
 
     bool matches(const Row &header) const { return !closing_ && header_ == header; }
-    bool moving() const { return motion_.isRunning(); }
+    bool moving() const { return palette_ ? palette_->moving() : motion_.isRunning(); }
 
-    bool close(bool animated) {
+    bool close(bool animated, const Page *destination = nullptr) {
         if (!closing_) {
             closing_ = true;
+            if (palette_) {
+                palette_->close(animated, destination);
+                return moving();
+            }
             shade_->setEnabled(false);
             panel_->setUserInteractionEnabled(false);
             if (animated && !reduced_)
@@ -127,6 +140,7 @@ class ChoiceMenu final {
     bool closing_ = false, reduced_ = false;
     ipr::Point source_{}, destination_{};
     ViewPtr host_, panel_;
+    std::shared_ptr<CategoryPalette> palette_;
     std::shared_ptr<Control> shade_;
     std::vector<Target> targets_;
     ViewAnimation motion_;

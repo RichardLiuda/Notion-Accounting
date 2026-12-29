@@ -8,6 +8,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
@@ -21,6 +22,13 @@ fun QuickPage() {
     val focus = LocalFocusManager.current
     val amountFocus = remember { FocusRequester() }
     val currency = capture.account.currency
+    if (capture.focusAmount && LocalWindowInfo.current.isWindowFocused) {
+        LaunchedEffect(capture) {
+            amountFocus.requestFocus()
+            keyboard?.show()
+            capture.focusAmount = false
+        }
+    }
 
     fun endInput() {
         keyboard?.hide()

@@ -26,6 +26,7 @@ internal fun GlassPage.otherScreen(route: String): Boolean {
         Pages.ACCOUNTS -> accountsScreen()
         Pages.PLANS -> plansScreen()
         "settings" -> settingsScreen()
+        "paymentAlerts" -> paymentAlertsScreen()
         "config" -> configurationScreen()
         "restore" -> restoreScreen()
         "categories" -> categoriesScreen()

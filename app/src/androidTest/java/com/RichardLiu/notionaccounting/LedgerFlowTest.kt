@@ -2,6 +2,7 @@ package com.RichardLiu.notionaccounting
 
 import accounting.androidStore
 import accounting.model.*
+import accounting.model.Range
 import accounting.ui.LegacyAccess
 import accounting.ui.Reminder
 import accounting.ui.V1Connection
@@ -231,6 +232,149 @@ class LedgerFlowTest {
     }
 
     @Test
+    fun categorySelectionAndCancellationPreserveTheDraft() {
+        field("金额", "31.72")
+        direction(true)
+        tap("分类")
+        main {
+            val page = presenter.render()
+            val header = presenter.frame(page).first()
+            assertTrue("category" in header[7].split(','))
+            assertTrue(header[11].isNotEmpty())
+            val choices = page.rows.filter { it[0] == "line" }
+            assertEquals("工资", choices.single { it[3] == "✓" }[2])
+            assertEquals("Wallet", choices.first { it[2] == "工资" }[5])
+            assertEquals("Chart", choices.first { it[2] == "投资收益" }[5])
+        }
+        tap("投资收益")
+        tap("分类")
+        back()
+        val row = main { presenter.render().rows.single { it[0] == "category" } }
+        assertEquals("投资收益", row[3])
+        assertEquals("Chart", row[5])
+        direction(false)
+        assertEquals("吃饭", main { model.session.quick.category })
+        direction(true)
+        assertEquals("投资收益", main { model.session.quick.category })
+        assertEquals("31.72", main { model.session.quick.amount })
+        assertTrue(snapshot().entries.isEmpty())
+    }
+
+    @Test
+    fun navigationHistoryJumpsOnceAndDoesNotCrossAModal() {
+        tab(3)
+        tap("账户")
+        tap("汇率")
+        main {
+            val page = presenter.render()
+            assertEquals(listOf("设置", "账户"), presenter.frame(page).first().drop(13))
+            assertFalse(page.popHistory("-1"))
+            assertFalse(page.popHistory("3"))
+            model.open("transfer", "转账", true)
+            assertFalse(page.popHistory("2"))
+            model.close()
+            assertTrue(page.popHistory("2"))
+            assertFalse(page.popHistory("2"))
+            assertTrue(model.stack.isEmpty())
+            assertEquals("设置", presenter.render().title)
+        }
+    }
+
+    @Test
+    fun quickEntryShortcutPreservesAnExistingDraftAndNeverPosts() {
+        field("金额", "56.78")
+        field("备注（可选）", "测试草稿")
+        tab(3)
+        main {
+            val settings = presenter.render()
+            var requests = 0
+            model.tileRequest = { requests++ }
+            settings.events.getValue(settings.rows.single { it[2] == "快捷记账" }[1])("")
+            assertEquals(1, requests)
+            model.openQuickEntry(settings)
+        }
+        settled { model.tab == 0 && model.session.quick.focusAmount }
+        main {
+            val capture = model.session.quick
+            assertEquals("56.78", capture.amount)
+            assertEquals("测试草稿", capture.note)
+            capture.focusAmount = false
+            model.open("add", "详细记账", true)
+            model.openQuickEntry(null)
+            assertNotNull(model.modal)
+            assertFalse(capture.focusAmount)
+        }
+        assertTrue(snapshot().entries.isEmpty())
+    }
+
+    @Test
+    fun paymentPrefillRequiresConfirmationAndProtectsExistingDrafts() {
+        val original = snapshot()
+        tab(3)
+        tap("付款提醒")
+        assertTrue(has("开启付款提醒"))
+        assertFalse(has("通知使用权"))
+        val wx = Payment(PaymentApp.WECHAT, 1230)
+        val ali = Payment(PaymentApp.ALIPAY, 4050)
+        main {
+            val form = model.session.quick
+            assertTrue(model.prefillPayment(wx))
+            assertEquals(0, model.tab)
+            assertEquals("12.30", form.amount)
+            assertEquals("CNY", form.account.currency)
+            assertTrue(form.expense)
+            assertFalse(model.prefillPayment(ali))
+            assertEquals("12.30", form.amount)
+            form.amount = ""
+            form.note = "已有草稿"
+            assertFalse(model.prefillPayment(ali))
+            assertEquals("已有草稿", form.note)
+            form.note = ""
+            form.expense = false
+            assertFalse(model.prefillPayment(ali))
+            assertFalse(form.expense)
+            form.expense = true
+            assertTrue(model.prefillPayment(ali))
+        }
+        assertSame(original, snapshot())
+        tap("记一笔支出")
+        val saved = snapshot().entries.single()
+        assertEquals(4050L, saved.minor)
+        assertEquals(Direction.EXPENSE, saved.direction)
+        assertTrue(saved.note.isEmpty())
+    }
+
+    @Test
+    fun paymentNeverTreatsYuanAsAForeignCurrencyOrOverwritesAfterExpiry() {
+        val first = snapshot().activeAccounts.first()
+        main {
+            model.session.save(close = false) { book ->
+                book.edit(*book.activeAccounts.map { it.copy(currency = "USD") }.toTypedArray())
+            }
+        }
+        settled { model.session.current.activeAccounts.all { it.currency == "USD" } }
+        val cash = Account(name = "人民币钱包", currency = "CNY")
+        val receipt = Payment(PaymentApp.WECHAT, 201)
+        main {
+            val form = model.session.quick
+            form.selectedAccount = first.id
+            assertFalse(model.prefillPayment(receipt))
+            assertEquals("", form.amount)
+            model.session.save(close = false) { it.edit(cash) }
+        }
+        settled { cash in model.session.current.activeAccounts }
+        main {
+            assertTrue(model.prefillPayment(receipt))
+            assertEquals(cash.id, model.session.quick.selectedAccount)
+            assertEquals("2.01", model.session.quick.amount)
+            model.openQuickEntry(null, "expired")
+        }
+        settled { model.session.message.contains("已失效") }
+        assertEquals("2.01", main { model.session.quick.amount })
+        assertTrue(snapshot().entries.isEmpty())
+    }
+
+    @Test
     fun quickExpenseIncomeRefundAndReport() {
         assertTrue(has("记一笔支出"))
         field("金额", "13.333")
@@ -266,6 +410,40 @@ class LedgerFlowTest {
         )
         tab(1)
         assertTrue(has("收支日历"))
+        main {
+            val session = model.session
+            val day = session.day
+            fun summaryAmounts(): List<String> =
+                presenter.render().rows.single { it[0] == "balance" }.slice(listOf(3, 9, 10))
+            val original = summaryAmounts()
+            assertEquals(listOf("7,990.50", "8,000.50", "10.00"), original)
+            assertEquals(original, summaryAmounts())
+            session.incomeChart = true
+            val income = presenter.render()
+            assertTrue(income.rows.any { it[2] == "工资" })
+            assertFalse(income.rows.any { it[2] == "吃饭" })
+            session.toggleMask()
+            assertEquals(List(3) { "••••••" }, summaryAmounts())
+            val hidden = presenter.render()
+            assertTrue(
+                hidden.rows.none { it[0] == "chart" || it.any { cell -> "8,000.50" in cell } }
+            )
+            assertEquals("", hidden.rows.single { it[2] == "工资" }[4])
+            session.incomeChart = false
+            session.toggleMask()
+            session.range = Range.CUSTOM
+            fun count(start: Int, end: Int): String {
+                session.customSpan = Span(day.shift(start), day.shift(end))
+                return presenter.render().rows.single { it[2] == "全部明细" }[3]
+            }
+            assertEquals("0 笔", count(-1, -1))
+            assertEquals("3 笔", count(-1, 0))
+            assertEquals("3 笔", count(0, 1))
+            assertEquals("0 笔", count(1, 1))
+            session.customSpan = null
+            session.range = Range.MONTH
+            assertEquals(original, summaryAmounts())
+        }
         tap("吃饭")
         assertEquals(2, main { presenter.render().rows.count { it[2].endsWith("吃饭") } })
         tab(2)

@@ -20,6 +20,33 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Route the tile to the existing ledger task. No public deep link or
+             second database connection is needed to open quick entry. -->
+        <activity-alias android:name=".QuickEntry"
+                        android:targetActivity=".MainActivity"
+                        android:exported="false" />
+        <service android:name=".QuickEntryTileService"
+                 android:exported="true"
+                 android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+                 android:label="@string/quick_entry_tile_label"
+                 android:icon="@drawable/ic_quick_entry">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                       android:value="false" />
+        </service>
+        <!-- The listener is not available until the user opts in and then grants
+             notification access in Android Settings. It never queries history. -->
+        <service android:name=".PaymentNoticeListener" android:enabled="false"
+                 android:exported="false"
+                 android:label="@string/payment_listener_label"
+                 android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+        <receiver android:name=".DismissPayment" android:exported="false" />
         <receiver android:name=".ReminderReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

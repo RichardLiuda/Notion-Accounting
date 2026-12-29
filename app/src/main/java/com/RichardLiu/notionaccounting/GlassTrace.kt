@@ -21,6 +21,7 @@ internal class GlassTrace {
                 "book",
                 "report",
                 "settings",
+                "paymentAlerts",
                 "accounts",
                 "plans",
                 "config",

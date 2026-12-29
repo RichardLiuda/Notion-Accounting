@@ -88,6 +88,11 @@ internal class GlassBridge(
                 super.onFocusChanged(gain, direction, previous)
                 if (started) accessibility.onFocusChanged(gain, direction, previous)
             }
+
+            override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+                super.onWindowFocusChanged(hasWindowFocus)
+                if (hasWindowFocus && started && pendingAmountKey != null) scheduleFrame()
+            }
         }
 
     private val accessibility: GlassAccessibility = GlassAccessibility(host, this)
@@ -97,6 +102,7 @@ internal class GlassBridge(
     private var started = false
     @Volatile private var closed = false
     @Volatile private var focusedKey = ""
+    @Volatile private var pendingAmountKey: String? = null
     private var visibleNodes: Array<Array<String>> = emptyArray()
     private var fieldBounds: Pair<String, Rect>? = null
     private var lastRead = 0.0
@@ -274,6 +280,13 @@ internal class GlassBridge(
                 val surfaceId = current.surfaceId
                 if (surfaceId != page?.surfaceId) visibleNodes = emptyArray()
                 page = current
+                pendingAmountKey =
+                    if (current.route == "quick" && !current.overlayVisible && model.session.quick.focusAmount)
+                        current.rows.firstOrNull {
+                            it[0] == "input" && "amount" in it[7] && it[1] in current.inputs
+                        }?.get(1)
+                    else null
+                if (pendingAmountKey != null) host.scheduleFrame()
                 updateBack()
                 val secure =
                     current.route.startsWith("connect/") ||
@@ -398,7 +411,10 @@ internal class GlassBridge(
         if (closed || !started) return false
         val current = page ?: return false
         when (key) {
-            "back" -> navigateBack()
+            "back" -> {
+                if (value.isEmpty()) navigateBack()
+                else if (!current.popHistory(value)) return false
+            }
             "tab" -> {
                 editor.end()
                 if (model.modal == null) model.select(value.toIntOrNull() ?: return false)
@@ -477,7 +493,8 @@ internal class GlassBridge(
         val startedAt = System.nanoTime()
         val ongoing = tick(nativeHandle, frameTimeSeconds, trace.nativeFrame)
         val ticked = System.nanoTime()
-        val id = focusedKey
+        val request = pendingAmountKey
+        val id = request ?: focusedKey
         val geometry = if (id.isNotEmpty()) textRect(nativeHandle, id) else null
         val geometryAt = System.nanoTime()
         val updateNodes =
@@ -502,6 +519,23 @@ internal class GlassBridge(
         if (geometry != null || targets != null)
             main.post {
                 if (closed || page?.surfaceId != surfaceId) return@post
+                // The tile can arrive before the window has focus or the first
+                // page has been laid out. Never guess the text field's pixels.
+                if (
+                    request != null && request == pendingAmountKey &&
+                        geometry != null && geometry.size >= 4 && geometry[2] > 0 && geometry[3] > 0 &&
+                        container.hasWindowFocus() && model.session.quick.focusAmount
+                ) {
+                    val p = page
+                    val row = p?.rows?.firstOrNull { it[1] == request }
+                    val text = p?.inputs?.get(request)
+                    if (row != null && text != null) {
+                        pendingAmountKey = null
+                        model.session.quick.focusAmount = false
+                        val (x, y, width, height) = geometry
+                        editor.show(row, text, darkMode, Rect(x, y, x + width, y + height))
+                    }
+                }
                 if (geometry != null && id == focusedKey) {
                     val r = geometry
                     fieldBounds =

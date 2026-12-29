@@ -12,6 +12,7 @@ import kotlinx.datetime.number
 private class BookValue<T : Any> {
     var source: WeakReference<Book>? = null
     var date: LocalDate? = null
+    var endDate: LocalDate? = null
     var value: T? = null
 }
 
@@ -19,13 +20,16 @@ internal fun <T : Any> GlassPage.rememberBookValue(
     key: String,
     book: Book,
     date: LocalDate? = null,
+    endDate: LocalDate? = null,
     calculate: () -> T,
 ): T {
     val cached = remember("bookValue:$key") { BookValue<T>() }
-    if (cached.source?.get() === book && cached.date == date) return requireNotNull(cached.value)
+    if (cached.source?.get() === book && cached.date == date && cached.endDate == endDate)
+        return requireNotNull(cached.value)
     val result = calculate()
     cached.source = WeakReference(book)
     cached.date = date
+    cached.endDate = endDate
     cached.value = result
     return result
 }

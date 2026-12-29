@@ -13,6 +13,8 @@ class QuickCapture(private val session: LedgerSession) {
     var amount by mutableStateOf("")
     var note by mutableStateOf("")
     var selectedAccount by mutableStateOf("")
+    // Transient instruction from a user-activated quick-entry shortcut.
+    var focusAmount by mutableStateOf(false)
     private var expenseTag by mutableStateOf("")
     private var incomeTag by mutableStateOf("")
     val direction
@@ -49,6 +51,7 @@ class QuickCapture(private val session: LedgerSession) {
         }
 
     private fun reset() {
+        focusAmount = false
         amount = ""
         note = ""
         expenseTag = ""

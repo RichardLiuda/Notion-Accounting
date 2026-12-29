@@ -50,6 +50,14 @@ class GlassReportTest(unittest.TestCase):
             report["route_report"](rows)
         self.assertIn("quick→report 3/4 210.00 40.00 210.00", output.getvalue())
 
+    def test_payment_settings_report_only_the_route_and_timings(self):
+        rows = summarize([
+            "nav=5 stage=begin from=settings page=paymentAlerts paymentTicket=fakeReceipt",
+            "nav=5 stage=end firstUs=40000 reason=idle",
+        ])
+        self.assertEqual(rows[0]["page"], "paymentAlerts")
+        self.assertNotIn("fakeReceipt", repr(rows))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,7 @@ PAGES = frozenset(
     "start quick book report settings accounts plans config restore categories deleted entry "
     "add edit post refund transfer search filter newAccount account pocket rate rates newPlan "
     "plan receive range reportDay reportMonth reportTag reportList sync connect legacyReview "
-    "resolve claim other".split()
+    "resolve claim paymentAlerts other".split()
 )
 REASONS = {"idle", "windowLimit", "superseded", "closed", "detached"}
 FIELDS = re.compile(r"\b([A-Za-z]+)=([A-Za-z0-9_-]+)")

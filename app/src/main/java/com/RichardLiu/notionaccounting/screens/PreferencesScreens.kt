@@ -27,6 +27,14 @@ internal fun GlassPage.settingsScreen() {
         model.glassSettingDetail,
         action = model::setUseGlass,
     )
+    group {
+        line("快捷记账", "添加到控制中心", icon = "Plus", tone = "blue") {
+            model.tileRequest?.invoke()
+        }
+        line("付款提醒", model.paymentStatus.summary, icon = "Bell", tone = "orange") {
+            model.open("paymentAlerts", "付款提醒", false)
+        }
+    }
     if (s.demo) {
         line("退出示例账本", detail = "示例中的修改将丢弃", icon = "Star", tone = "orange") { s.demoMode(false) }
     } else {

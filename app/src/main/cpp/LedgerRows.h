@@ -212,12 +212,49 @@ class RowSwitch final : public Switch {
     }
 };
 
-class RowControl final : public Control {
+class RowControl : public Control {
   protected:
     void stateDidChange() override {
         Control::stateDidChange();
         setAlpha(!isEnabled() ? .55 : isHighlighted() ? .59 : 1);
     }
+};
+
+// The quick-entry value and the expanded palette share this rectangle. Use
+// window coordinates for the palette and row-local coordinates for its source.
+inline Rect categoryCapsule(Rect source, const Style &s, const std::string &name) {
+    const auto desired = std::max(96., width(name, s.type(16), FontWeight::Medium) + 66);
+    const auto inset = std::max(95., s.type(17) * 2 + 45);
+    const auto w = std::min(desired, std::max(72., source.size.width - inset));
+    const auto h = std::min(source.size.height - 6, std::max(36., std::ceil(s.type(16) * 1.4) + 8));
+    return {source.origin.x + source.size.width - 12 - w,
+            source.origin.y + (source.size.height - h) / 2, w, h};
+}
+
+class CategoryControl final : public RowControl {
+  public:
+    void setPaletteVisible(bool visible) {
+        if (value_)
+            value_->setHidden(visible);
+    }
+
+    void bind(const Style &s, const Row &row) {
+        // A finger may already be down when a direction change switches
+        // the default category. Keep the control and replace its contents.
+        if (value_)
+            value_->removeFromSuperview();
+        const auto frame = categoryCapsule(bounds(), s, row.value);
+        const auto ink = s.tone(row.tone);
+        const auto w = frame.size.width, h = frame.size.height;
+        value_ = block(shared_from_this(), frame, ink.withAlphaComponent(s.dark ? .18 : .095), h / 2);
+        glyph(s, value_, row.icon, {10, h / 2 - 10, 20, 20}, ink);
+        label(value_, row.value, {35, 0, w - 61, h}, s.type(16), s.primary(), FontWeight::Medium,
+              TextAlignment::Center);
+        glyph(s, value_, "Chevrons", {w - 22, h / 2 - 7, 14, 14}, s.secondary());
+    }
+
+  private:
+    ViewPtr value_;
 };
 
 struct Target {
@@ -403,6 +440,16 @@ inline void field(const ViewPtr &parent, const Style &s, const Row &r, const Cel
     const bool empty = r.value.empty();
     const double y = (m.height - m.titleHeight - m.valueHeight) / 2;
     const double span = std::max(1., w - m.leading - m.trailing);
+    if (category && quick) {
+        auto control = std::make_shared<CategoryControl>();
+        control->setFrame({0, 0, w, m.height});
+        parent->addSubview(control);
+        label(control, r.title, {m.leading, 0, w - m.leading - 12, m.height}, s.type(17), s.primary());
+        control->bind(s, r);
+        tap(control, s, r);
+        targets.push_back({r.key, {}, control});
+        return;
+    }
     auto row = std::make_shared<RowControl>();
     row->setFrame({0, 0, w, m.height});
     parent->addSubview(row);
@@ -413,7 +460,7 @@ inline void field(const ViewPtr &parent, const Style &s, const Row &r, const Cel
         label(row, r.title + " · " + r.detail, {m.leading, y - 3, span, m.titleHeight}, s.type(15),
               focused ? s.tone("blue") : s.secondary(), FontWeight::Medium, TextAlignment::Center);
     } else if (quick) {
-        const std::string title = category ? r.title : "备注";
+        const std::string title = "备注";
         const double inset = std::min(span / 2, width(title, s.type(17)) + 18);
         label(row, title, {m.leading, 0, inset, m.height}, s.type(17), s.primary());
         box.origin.x += inset;

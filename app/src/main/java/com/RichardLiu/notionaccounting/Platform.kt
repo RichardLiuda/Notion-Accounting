@@ -1,6 +1,7 @@
 package com.RichardLiu.notionaccounting
 
 import accounting.androidStore
+import accounting.model.Money
 import accounting.storage.Store
 import accounting.ui.*
 import android.Manifest
@@ -21,6 +22,7 @@ import java.security.KeyStore
 import javax.crypto.*
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
 internal class CredentialStore(context: Context) {
     private val pref = context.getSharedPreferences("notion-v2-sealed", Context.MODE_PRIVATE)
@@ -125,10 +127,87 @@ internal open class MobileModel(
     var saveRequest: ((String) -> Unit)? = null
     var loadRequest: (() -> Unit)? = null
     var alertRequest: (() -> Unit)? = null
+    var tileRequest: (() -> Unit)? = null
+    var paymentRequest: ((PaymentSetting) -> Unit)? = null
+    var paymentStatus by mutableStateOf(PaymentStatus())
+        private set
+
+    var paymentSettingsError by mutableStateOf("")
     var pendingFile: String? = null
     var pendingAlerts = emptyList<Reminder>()
     val session = LedgerSession(this, store)
     val presenter by lazy { GlassPresenter(this) }
+
+    fun refreshPaymentStatus() {
+        val previous = paymentStatus
+        paymentStatus = PaymentReminders.status(context)
+        if (previous.ready && !paymentStatus.ready) PaymentReminders.clear(context)
+    }
+
+    fun enablePayments(enabled: Boolean) {
+        paymentSettingsError = ""
+        runCatching { PaymentReminders.enable(context, enabled) }
+            .onFailure {
+                paymentSettingsError = "无法更改提醒，请检查系统通知设置。"
+            }
+        refreshPaymentStatus()
+    }
+
+    fun openQuickEntry(current: GlassPage?, paymentTicket: String? = null) {
+        // Loading a book replaces QuickCapture. Request focus on the loaded
+        // instance, and never discard a sheet or interrupt a pending save.
+        viewModelScope.launch {
+            snapshotFlow { session.book != null || session.failure }.first { it }
+            if (session.failure) return@launch
+            if (
+                modal != null ||
+                    session.saving ||
+                    current?.back != null ||
+                    current?.overlayVisible == true
+            ) {
+                session.notifyUser("请先完成当前操作，再使用快捷记账")
+                return@launch
+            }
+            if (paymentTicket != null) {
+                val receipt = PaymentReminders.lookup(context, paymentTicket)
+                if (receipt == null) {
+                    PaymentReminders.dismiss(context, paymentTicket)
+                    select(0)
+                    session.notifyUser("提醒已失效，请核对付款后手动记账")
+                } else if (prefillPayment(receipt)) {
+                    PaymentReminders.dismiss(context, paymentTicket)
+                }
+                return@launch
+            }
+            select(0)
+            session.quick.focusAmount = true
+        }
+    }
+
+    /** Only edit an empty expense draft. Saving still requires the usual explicit tap. */
+    internal fun prefillPayment(receipt: Payment): Boolean {
+        if (session.demo) {
+            session.notifyUser("请先退出示例账本，再点付款提醒")
+            return false
+        }
+        val quick = session.quick
+        select(0)
+        if (!quick.expense || quick.amount.isNotEmpty() || quick.note.isNotEmpty()) {
+            session.notifyUser("已保留当前草稿，处理后可再点付款提醒")
+            return false
+        }
+        val account =
+            quick.account.takeIf { it.currency == "CNY" }
+                ?: session.current.activeAccounts.firstOrNull { it.currency == "CNY" }
+        if (account == null) {
+            session.notifyUser("没有可用的人民币账户，未填入金额")
+            return false
+        }
+        quick.selectedAccount = account.id
+        quick.amount = Money.text(receipt.fen, "CNY", grouped = false)
+        session.notifyUser("${receipt.app.label}付款，请核对金额、账户和分类")
+        return true
+    }
 
     override fun pickV1Backup(form: LegacyAccess) {
         check(modal?.route == "connect/legacy" && !session.demo)
@@ -154,6 +233,7 @@ internal open class MobileModel(
 
     override fun select(tab: Int) {
         if (tab !in stacks.indices) return
+        session.quick.focusAmount = false
         this.tab = tab
         stacks[tab].clear()
     }

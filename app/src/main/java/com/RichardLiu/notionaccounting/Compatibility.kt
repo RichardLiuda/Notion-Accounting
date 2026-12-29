@@ -70,6 +70,14 @@ private fun GlassSetting(model: MobileModel) {
     ) {
         SwitchLine(GLASS_SETTING_TITLE, checked, detail, onChange = model::setUseGlass)
     }
+    Gap(12)
+    Panel {
+        Line("快捷记账", "添加到控制中心", icon = Symbol.Plus) { model.tileRequest?.invoke() }
+        Rule(58)
+        Line("付款提醒", model.paymentStatus.summary, icon = Symbol.Bell, accent = palette.orange) {
+            model.open("paymentAlerts", "付款提醒", false)
+        }
+    }
     Gap(24)
 }
 
@@ -196,7 +204,8 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
                             else 0.dp
                     )
             ) {
-                LedgerContent(item.route, messages = active == null) { GlassSetting(vm) }
+                if (item.route == "paymentAlerts") PaymentAlertsPage(vm)
+                else LedgerContent(item.route, messages = active == null) { GlassSetting(vm) }
             }
         }
     }

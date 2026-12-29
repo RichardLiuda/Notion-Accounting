@@ -2,11 +2,35 @@ package com.RichardLiu.notionaccounting
 
 import accounting.model.Money
 import accounting.ui.LedgerSession
+import accounting.ui.Symbol
+import accounting.ui.categorySymbol
 import androidx.compose.runtime.*
 import java.util.concurrent.atomic.AtomicLong
 
 // Stay stable across redraws but never reuse a different page’s button coordinates.
 private val nextSurfaceId = AtomicLong()
+
+// Use the same mark on the quick-entry row and its moving selection. Distinct
+// income symbols keep adjacent salary, bonus and interest options recognizable.
+private fun categoryMark(tag: String): Pair<String, String> {
+    val icon = when (tag) {
+        "工资" -> Symbol.Wallet
+        "奖金" -> Symbol.Star
+        "投资收益" -> Symbol.Chart
+        "谷子" -> Symbol.Star
+        "其他" -> Symbol.Folder
+        else -> categorySymbol(tag)
+    }
+    val tone = when (icon) {
+        Symbol.Food, Symbol.Coin, Symbol.Star -> "orange"
+        Symbol.Wallet, Symbol.Chart, Symbol.Home -> "green"
+        Symbol.Gift, Symbol.Medical -> "red"
+        Symbol.Music, Symbol.Cup, Symbol.Note -> "violet"
+        Symbol.Folder -> "secondary"
+        else -> "blue"
+    }
+    return icon.name to tone
+}
 
 /**
  * Presentation state only. The native UiUi window owns the views, layout, gestures, materials and
@@ -28,6 +52,7 @@ internal sealed class GlassOverlay(val title: String) {
         val selected: String,
         val select: (String) -> Unit,
         val anchor: String,
+        val category: Boolean = false,
     ) : GlassOverlay(title) {
         var filter by mutableStateOf("")
         var offset by
@@ -81,6 +106,21 @@ internal class GlassPage(
 
     fun onBack(block: () -> Unit) {
         back = block
+    }
+
+    // Only the main stack can jump multiple levels. Process one native
+    // selection as a single snapshot change, without navigating through
+    // intermediate editors or issuing another pop for a dismissed sheet.
+    fun popHistory(value: String): Boolean {
+        val count = value.toIntOrNull() ?: return false
+        val stack = model.stack
+        if (
+            s.saving || model.modal != null || overlayVisible || back != null ||
+                (s.busy && route.startsWith("connect/")) ||
+                count !in 2..stack.size || stack.last().route != route
+        ) return false
+        stack.subList(stack.size - count, stack.size).clear()
+        return true
     }
 
     fun group(block: GlassPage.() -> Unit) {
@@ -271,8 +311,9 @@ internal class GlassPage(
             if (it == "0" || it == "1") choose(it == "1")
         }
 
-    fun category(selected: String, tags: List<String>, choose: (String) -> Unit) =
-        row("category", "分类", selected, icon = "Bars") {
+    fun category(selected: String, tags: List<String>, choose: (String) -> Unit) {
+        val (icon, tone) = categoryMark(selected)
+        row("category", "分类", selected, icon = icon, tone = tone, enabled = !s.saving) {
             memory.overlay =
                 GlassOverlay.Choose(
                     "分类",
@@ -280,8 +321,10 @@ internal class GlassPage(
                     selected,
                     choose,
                     sourceKey,
+                    category = true,
                 )
         }
+    }
 
     fun picker(
         title: String,
@@ -330,10 +373,12 @@ internal class GlassPage(
                 group {
                     filtered.drop(value.offset).take(value.limit).forEach { (id, name) ->
                         val chosen = id == value.selected
+                        val mark = if (value.category) categoryMark(name) else null
                         line(
                             name,
                             if (chosen) "✓" else "",
-                            tone = if (chosen) "blue" else "normal",
+                            icon = mark?.first.orEmpty(),
+                            tone = mark?.second ?: if (chosen) "blue" else "normal",
                             plain = true,
                         ) {
                             dismiss()
@@ -360,17 +405,20 @@ internal class GlassPage(
         depth: Int,
         overlay: Boolean,
         layoutGeneration: Long,
+        parentTitles: List<String>,
     ): Array<Array<String>> {
         val path = if (overlay) "$route/overlay" else route
         // Only a compact set of choices on a live source can use an anchored menu.
         // Search, nested forms and recovery after recreation retain the full page sheet.
+        val choice = memory.overlay as? GlassOverlay.Choose
         val anchor =
-            (memory.overlay as? GlassOverlay.Choose)
+            choice
                 ?.takeIf { overlay && depth == 0 && it.options.size in 1..14 }
                 ?.anchor
                 .orEmpty()
         val navigation =
             flags +
+                (if (anchor.isNotEmpty() && choice?.category == true) ",category" else "") +
                 (if (back != null && !overlay) ",guard" else "") +
                 (if (s.saving || s.busy && route.startsWith("connect/")) ",saving" else "")
         val header =
@@ -389,6 +437,7 @@ internal class GlassPage(
                 anchor,
                 // Invalidate root tab measurements without sending a book ID over JNI.
                 if (depth == 0 && !overlay) "$layoutGeneration/${s.mask}" else "",
+                *parentTitles.toTypedArray(),
             )
         if (s.message.isNotEmpty()) row("toast", s.message)
         return arrayOf(header, *rows.toTypedArray())
