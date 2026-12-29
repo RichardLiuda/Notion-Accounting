@@ -190,14 +190,16 @@ internal fun GlassPage.newDraft(init: () -> Map<String, String>): LedgerDraft {
                     s.host.close()
                 }
         }
-    }
-    onBack {
-        if (!s.saving) {
-            if (form.dirty)
-                confirm("保留这次输入？", "再次打开时可继续填写。要清空输入，请点右上角的废纸篓。", "保留草稿") {
-                    s.host.close()
-                }
-            else s.host.close()
+        // An untouched editor can use UiUi's interactive dismissal. A real
+        // draft must stay on screen until the user explicitly keeps it.
+        onBack {
+            if (!s.saving) {
+                if (form.dirty)
+                    confirm("保留这次输入？", "再次打开时可继续填写。要清空输入，请点右上角的废纸篓。", "保留草稿") {
+                        s.host.close()
+                    }
+                else s.host.close()
+            }
         }
     }
     return form

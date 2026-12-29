@@ -4,14 +4,21 @@
 #include "Scene/LayerOutput.h"
 #include "ChoiceMenu.h"
 #include "LedgerRows.h"
+#include "Source/Controllers/NavigationController/Internal/NavigationTransitionAnimator.h"
+#include "Source/Menus/ContextMenu/Internal/ContextMenuView.h"
 #include "UiUi/Controllers/AlertController/AlertController.h"
 #include "UiUi/Controllers/NavigationController/NavigationController.h"
 #include "UiUi/Controllers/Presentation/SheetPresentationController.h"
+#include "UiUi/Controllers/Transition/PercentDrivenInteractiveTransition.h"
+#include "UiUi/Controllers/Transition/TransitionCoordinator.h"
+#include "UiUi/Controllers/Transition/TransitioningDelegate.h"
 #include "UiUi/Views/ScrollView/ScrollView.h"
 #include "UiUi/Views/TabBar/TabBar.h"
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
+#include <utility>
 
 namespace ledger {
 namespace {
@@ -829,6 +836,10 @@ class Screen final : public ViewController {
                 auto item = std::make_shared<BarButtonItem>(
                     "", [send = send_, key = control.key] { send(Node{key, {}, {}}); });
                 item->setIdentifier(control.key);
+                // More gets its own circular platter so only that glass grows
+                // into the command menu. The search button remains in place.
+                if (control.icon == "More")
+                    item->setSharesBackground(false);
                 auto image = glyphs_->icon(control.icon, 23);
                 if (image)
                     item->setImage(image);
@@ -845,6 +856,7 @@ class Screen final : public ViewController {
     }
 
     std::shared_ptr<Body> body() const { return body_; }
+    const Row &pageHeader() const { return page_.header; }
 
     // These callbacks also run when a swipe is reversed. Drop the output before the
     // first moving frame, including the outgoing side of a cancelled transition.
@@ -890,9 +902,15 @@ class Screen final : public ViewController {
             const Rect fallback{bounds.origin.x + (rtl ? trailing : leading), bounds.origin.y,
                                 std::max(1., bounds.size.width - leading - trailing), bounds.size.height};
             result.push_back({"page", {}, titleBounds(bar, title()).value_or(fallback)});
-            for (size_t i = 0; i < controls_.size(); ++i) {
-                const double x = 38 + i * 44.;
-                result.push_back({controls_[i].key, {}, hit(rtl ? x : bounds.size.width - x, 44)});
+            auto x = inset + 22.;
+            for (const auto &control : controls_) {
+                auto target = hit(rtl ? x : bounds.size.width - x, 44);
+                // Include UiUi's slot outsets for a 44-point accessible target.
+                const auto dx = std::max(0., (44. - target.size.width) / 2);
+                const auto dy = std::max(0., (44. - target.size.height) / 2);
+                result.push_back({control.key, {}, {target.origin.x - dx, target.origin.y - dy,
+                                                    target.size.width + 2 * dx, target.size.height + 2 * dy}});
+                x += control.icon == "More" ? 56. : 44.;
             }
         }
         body_->appendNodes(result);
@@ -943,6 +961,7 @@ std::vector<Node> alertNodes(const std::shared_ptr<AlertController> &alert, cons
 // During a transition, keep only the latest request. The native side emits a
 // back event only after a user-driven pop/dismiss succeeds, never on cancel.
 class GlassLedger::State final : public NavigationControllerDelegate,
+                                 public TransitioningDelegate,
                                  public std::enable_shared_from_this<State> {
   public:
     State(Event event, PathLookup lookup)
@@ -955,6 +974,8 @@ class GlassLedger::State final : public NavigationControllerDelegate,
                                                                  : LargeTitleDisplayMode::Never);
         navigation->setViewControllers({initial}, false);
         navigation->setDelegate(shared_from_this());
+        if (!root)
+            navigation->setTransitioningDelegate(shared_from_this());
         navigation->navigationBar()->setTranslucent(true);
         navigation->navigationBar()->setPrefersLargeTitles(root);
         return navigation;
@@ -968,16 +989,149 @@ class GlassLedger::State final : public NavigationControllerDelegate,
         if (count < expected) {
             const int popped = expected - count;
             expected = count;
-            pending.reset();
             // One history selection makes one model change, even when it
             // skips several pages. Sheet dismissal remains a single back.
-            send(Node{"back", &nav == main.get() && popped > 1 ? std::to_string(popped) : "", {}});
+            emitBack(&nav == main.get() && popped > 1 ? std::to_string(popped) : "");
         }
     }
 
     std::shared_ptr<Screen> current() const {
         auto nav = sheet ? sheet : main;
         return nav ? std::dynamic_pointer_cast<Screen>(nav->topViewController()) : nullptr;
+    }
+
+    // The Android dispatcher owns the decision to finish or reverse. UiUi owns
+    // the two actual controllers, their appearance callbacks, bar and spring.
+    // In particular, don't translate the SurfaceView or replay a synthetic pan.
+    struct Preview {
+        Row source;
+        bool rightEdge, dismissSheet;
+        bool committed = false;
+        std::shared_ptr<PercentDrivenInteractiveTransition> driver =
+            std::make_shared<PercentDrivenInteractiveTransition>();
+    };
+    std::optional<Preview> preview;
+
+    std::shared_ptr<AnimatedTransitioning>
+    animationController(NavigationController &, TransitionOperation operation,
+                        const std::shared_ptr<ViewController> &,
+                        const std::shared_ptr<ViewController> &) override {
+        if (preview && operation == TransitionOperation::Pop)
+            return std::make_shared<NavigationTransitionAnimator>(preview->rightEdge);
+        return nullptr;
+    }
+
+    std::shared_ptr<InteractiveTransitioning>
+    interactionController(NavigationController &, const std::shared_ptr<AnimatedTransitioning> &) override {
+        return preview ? preview->driver : nullptr;
+    }
+
+    std::shared_ptr<AnimatedTransitioning>
+    animationControllerForDismissedController(const std::shared_ptr<ViewController> &dismissed) override {
+        return preview && preview->dismissSheet && dismissed == sheet
+                   ? dismissed->presentationController()->preferredAnimationController(false)
+                   : nullptr;
+    }
+
+    std::shared_ptr<InteractiveTransitioning>
+    interactionControllerForDismissal(const std::shared_ptr<AnimatedTransitioning> &) override {
+        return preview ? preview->driver : nullptr;
+    }
+
+    void emitBack(std::string history = {}) {
+        if (preview && preview->committed) {
+            // A replacement snapshot may already be queued behind the settling
+            // animation. Never discard it or pop its destination a second time.
+            const bool replaced =
+                pending && (pending->header != preview->source || pending->reduceMotion || requestedAlert);
+            preview.reset();
+            if (!replaced)
+                pending.reset();
+            send(Node{"back", replaced ? "predictiveMenu" : "predictive", {}});
+        } else {
+            pending.reset();
+            send(Node{"back", std::move(history), {}});
+        }
+    }
+
+    bool beginPreview(bool rightEdge) {
+        if (!main || pending || preview || !motionAllowed || alert || requestedAlert || menu || dismissing)
+            return false;
+        const auto nav = sheet ? sheet : main;
+        // Android may first deliver touches to UiUi, then cancel them when it
+        // takes the edge. Release only the cancelled interaction before taking
+        // ownership. Never interrupt an ordinary push or a committed pop.
+        if (const auto coordinator = nav->transitionCoordinator()) {
+            const auto context = coordinator->context();
+            if (context && context->initiallyInteractive() && context->state() == TransitionState::Cancelling)
+                context->completeTransition(false);
+        }
+        if (main->isTransitioning() || nav->isTransitioning() || !nav->window() || nav->window()->isHidden() ||
+            nav->appearanceState() != AppearanceState::Appeared || nav->presentedViewController())
+            return false;
+        const auto source = current();
+        if (!source || source->pageHeader().has("guard") || source->pageHeader().has("saving"))
+            return false;
+        const auto &stack = nav->viewControllers();
+        const bool dismiss = stack.size() == 1;
+        if (dismiss && (!sheet || sheet->isModalInPresentation()))
+            return false;
+        // A recreated stack can have just titles for its parents. Let the
+        // model render the real destination on commit instead of showing white.
+        const auto target = dismiss ? main->topViewController() : stack[stack.size() - 2];
+        const auto parent = std::dynamic_pointer_cast<Screen>(target);
+        if (!parent || parent->pageHeader().kind.empty() ||
+            parent->pageHeader().value != source->pageHeader().value)
+            return false;
+        preview = Preview{source->pageHeader(), rightEdge, dismiss};
+        if (dismiss)
+            sheet->dismiss(true);
+        else
+            nav->popViewController(true);
+        return true;
+    }
+
+    bool predictiveBack(BackPhase phase, double progress, bool rightEdge) {
+        if (phase == BackPhase::Commit && menu && menu->popSubmenu()) {
+            send(Node{"back", "predictiveMenu", {}});
+            return true;
+        }
+        if (phase == BackPhase::Start || phase == BackPhase::Commit) {
+            // A long press on the back chevron creates a UiUi-owned history
+            // menu outside the ledger's overlay model. Back closes just that
+            // menu. An ordinary hardware Back reaches here without a Start.
+            if (!preview && !menu && !alert && main && main->window()) {
+                using namespace uiui::detail::contextMenu;
+                for (const auto &child : main->window()->subviews()) {
+                    if (auto history = std::dynamic_pointer_cast<ContextMenuView>(child)) {
+                        if (phase == BackPhase::Start)
+                            return false;
+                        history->dismiss(DismissalReason::Programmatic, motionAllowed);
+                        send(Node{"back", "predictiveMenu", {}});
+                        return true;
+                    }
+                }
+            }
+            if (phase == BackPhase::Start && !beginPreview(rightEdge))
+                return false;
+        }
+        if (!preview || preview->committed)
+            return false;
+        // finish() can synchronously complete a fully scrubbed pop.
+        const auto driver = preview->driver;
+        if (phase == BackPhase::Cancel) {
+            preview.reset();
+            driver->cancel();
+        } else if (phase == BackPhase::Commit) {
+            preview->committed = true;
+            driver->finish();
+        } else {
+            // The sheet animator samples a critically damped time curve. Its
+            // first third covers most of its travel, leaving room to release.
+            const auto t = std::isfinite(progress) ? std::clamp(progress, 0., 1.) : 0.;
+            driver->update(preview->dismissSheet ? t * .36 : t);
+        }
+        return true;
     }
 
     void showAlert(const Navigation &owner) {
@@ -1003,14 +1157,15 @@ class GlassLedger::State final : public NavigationControllerDelegate,
         alert->addAction(accept);
         if (!destructive)
             alert->setPreferredAction(accept);
-        owner->present(alert, animateAlert);
+        owner->present(alert, motionAllowed);
     }
 
     bool reconcile() {
         if (!main)
             return false;
+        // Android schedules each interactive sample. A held finger needs no polling.
         if (main->isTransitioning() || (sheet && sheet->isTransitioning()))
-            return true;
+            return !preview || preview->committed;
         if (alert) {
             if (requestedAlert == visibleAlert) {
                 // Never present twice while the just-dismissed action is
@@ -1021,7 +1176,7 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             if (alert->isBeingPresented() || alert->isBeingDismissed())
                 return true;
             if (auto owner = alert->presentingViewController()) {
-                owner->dismiss(animateAlert);
+                owner->dismiss(motionAllowed);
                 return true;
             }
             alert.reset();
@@ -1031,9 +1186,9 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             sheet.reset();
             sheetDepth = 0;
             if (!dismissing) {
-                pending.reset();
-                requestedAlert.reset();
-                send(Node{"back", {}, {}});
+                if (!preview)
+                    requestedAlert.reset();
+                emitBack();
             }
             dismissing = false;
         }
@@ -1081,7 +1236,7 @@ class GlassLedger::State final : public NavigationControllerDelegate,
                                       pending->dark,
                                       pending->highContrast,
                                       pending->reduceMotion};
-                    menu = ChoiceMenu::present(window, anchor.bounds, style, *pending);
+                    menu = ChoiceMenu::present(window, anchor.bounds, style, *pending, main->navigationBar());
                     if (menu) {
                         pending.reset();
                         return true;
@@ -1089,6 +1244,15 @@ class GlassLedger::State final : public NavigationControllerDelegate,
                     break;
                 }
             }
+        }
+        // No live bar anchor, or the user needs high contrast. Keep both sort
+        // choices reachable inline with a non-interactive heading in the sheet.
+        if (header.has("commands")) {
+            for (auto &row : pending->rows)
+                if (row.has("submenu")) {
+                    row.kind = "section";
+                    row.flags.clear();
+                }
         }
         if (!sheet && wantsSheet) {
             sheet = makeNavigation(false);
@@ -1163,7 +1327,7 @@ class GlassLedger::State final : public NavigationControllerDelegate,
     Navigation main, sheet;
     std::shared_ptr<AlertController> alert;
     std::optional<Row> requestedAlert, visibleAlert;
-    bool animateAlert = true;
+    bool motionAllowed = true;
     std::unique_ptr<ChoiceMenu> menu;
     std::optional<Page> pending;
     int mainDepth = 0, sheetDepth = 0;
@@ -1184,12 +1348,15 @@ std::shared_ptr<uiui::ViewController> GlassLedger::root() {
 
 void GlassLedger::update(Page page) {
     state_->requestedAlert.reset();
-    state_->animateAlert = !page.reduceMotion;
+    state_->motionAllowed = !page.reduceMotion;
     if (!page.rows.empty() && page.rows.back().kind == "alert") {
         if (page.rows.back().extras.size() >= 3)
             state_->requestedAlert = std::move(page.rows.back());
         page.rows.pop_back();
     }
+    if (state_->preview && (state_->requestedAlert || page.reduceMotion ||
+                            page.header != state_->preview->source))
+        predictiveBack(BackPhase::Cancel);
     state_->pending = std::move(page);
 }
 
@@ -1203,6 +1370,14 @@ void GlassLedger::trimMemory() {
 
 bool GlassLedger::reconcile() {
     return state_->reconcile();
+}
+
+bool GlassLedger::predictiveBack(BackPhase phase, double progress, bool rightEdge) {
+    return state_->predictiveBack(phase, progress, rightEdge);
+}
+
+bool GlassLedger::hasPredictiveBack() const {
+    return state_->preview.has_value();
 }
 
 bool GlassLedger::hasPendingPage() const {
@@ -1235,8 +1410,14 @@ void GlassLedger::focus(const std::string &key) {
         page->body()->focus(key);
 }
 
+bool GlassLedger::activateCommand(const std::string &key) {
+    return state_->menu && state_->menu->activate(key);
+}
+
 bool GlassLedger::scroll(bool forward) {
-    if (state_->menu || state_->requestedAlert || state_->alert)
+    if (state_->menu)
+        return state_->menu->scroll(forward);
+    if (state_->requestedAlert || state_->alert)
         return false;
     if (auto page = state_->current())
         return page->body()->scroll(forward);

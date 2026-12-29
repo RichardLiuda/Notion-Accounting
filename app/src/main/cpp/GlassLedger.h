@@ -51,13 +51,20 @@ class Glyphs {
 
 class GlassLedger {
   public:
+    // Keep in sync with the Android dispatcher. Only a successful Commit can
+    // produce a predictive back event, after UiUi finishes the transition.
+    enum class BackPhase { Start, Progress, Cancel, Commit };
+
     GlassLedger(Event event, PathLookup path);
     ~GlassLedger();
     std::shared_ptr<uiui::ViewController> root();
     void update(Page page);
     void trimMemory();
     bool reconcile();
+    bool predictiveBack(BackPhase phase, double progress = 0, bool rightEdge = false);
+    bool hasPredictiveBack() const;
     bool hasPendingPage() const;
+    bool activateCommand(const std::string &key);
     std::vector<Node> nodes();
     std::optional<ipr::Rect> textRect(std::string_view key);
     void focus(const std::string &key);

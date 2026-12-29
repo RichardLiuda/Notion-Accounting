@@ -8,6 +8,7 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -184,6 +185,78 @@ class WindowFlowTest {
             pointer(down, MotionEvent.ACTION_CANCEL, width * .77f, y)
         }
         await("返回", true)
+    }
+
+    @Test
+    fun recordMenuSortsAndDismissesOneLayerAtATime() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            var native = false
+            scenario.onActivity { native = it.window.decorView.nativeSurface() }
+            org.junit.Assume.assumeTrue("Requires UiUi menus", native)
+            scenario.onActivity { it.model.session.demoMode(true) }
+            tap("记录")
+            // The accessibility host also announces the open menu as "更多操作".
+            // Only the actual toolbar button is clickable after dismissal.
+            fun more() = await("更多操作", enabled = true, clickable = true)
+            val source = more()
+            assertFalse(Rect.intersects(source, await("搜索流水", true)))
+            fun activate(label: String) {
+                await(label, true, true)
+                val node = requireNotNull(find(automation.rootInActiveWindow, label, true, true))
+                assertTrue(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            }
+            val reduced =
+                Settings.Global.getFloat(
+                    runner.targetContext.contentResolver,
+                    Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f,
+                ) == 0f
+            tap(source)
+            await("筛选流水", true)
+            assertNull(find(automation.rootInActiveWindow, "示例账本", true))
+            if (!reduced) {
+                tap("排序方式")
+                await("最早在前", true)
+                await("返回更多操作", true)
+                runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                await("筛选流水", true)
+                activate("排序方式")
+            }
+            activate("最早在前")
+            tap(more())
+            if (!reduced) tap("排序方式")
+            waitFor("visible selected sort order") {
+                find(automation.rootInActiveWindow, "最早在前", true)?.isChecked == true
+            }
+            if (!reduced) activate("返回更多操作")
+            await("筛选流水", true)
+            noCaptureError()
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            more()
+            scenario.onActivity {
+                assertEquals(2, it.model.tab)
+                assertTrue(it.model.stack.isEmpty())
+                assertNull(it.model.modal)
+            }
+            tap("收入")
+            waitFor("income filter") {
+                var selected = false
+                scenario.onActivity { selected = it.model.session.search.type == "收入" }
+                selected
+            }
+            await("工资", true)
+            tap(more())
+            tap("筛选流水")
+            await("搜索全部日期", true)
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            more()
+            scenario.onActivity {
+                assertEquals("收入", it.model.session.search.type)
+                assertEquals(2, it.model.tab)
+                assertNull(it.model.modal)
+            }
+        }
     }
 
     @Test

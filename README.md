@@ -8,7 +8,13 @@
 
 截图取自模拟器，使用虚构账目。iPhone 和 Android 手机按竖屏设计。桌面端暂缓。
 
-### Android 2.2.7 快捷记账与付款提醒
+### Android 2.2.8 记录与返回
+
+- **查看流水**　液态玻璃模式下，用「记录」顶部的左右箭头切换月份，点「本月」复位。结余下方可在全部、支出、收入、转账和退款间切换。放大镜仍可直接搜索。
+- **更多操作**　点右上角「…」打开[玻璃菜单](docs/screens/android-ledger-menu.png)，可筛选、切换日期范围、按日期分组或隐藏金额。「排序方式」从菜单内展开，可选最新或最早在前。排序作用于完整查询结果，随后才分页。分组和排序保留在当前账本的本次浏览中。
+- **预览返回**　[Android 14 及以上的手势导航](https://developer.android.com/guide/navigation/custom-back/support-animations-views)可从任一侧向内拖动，预览流水详情的上一级。撤回手势继续查看，松手完成时才改变页面。编辑中的草稿仍会先询问是否保留。旧系统和三键导航保留普通返回。
+
+### Android 快捷记账与付款提醒
 
 - **下拉记一笔**　从「设置 → 快捷记账」添加磁贴。点磁贴后，记账小窗浮在当前应用上方。输入金额，选好分类、账户和收支方向，点记账按钮即可回到原应用。点关闭或窗外会丢弃小窗草稿，首页原有输入会保留。
 - **中断续填**　系统收回小窗时，未提交的输入会加密暂存在本机。30 分钟内再点磁贴可继续填写。快捷记账不会为此发送通知。
@@ -100,7 +106,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 | 用途 | 构建方法 | 安装效果 |
 | --- | --- | --- |
-| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.2.7-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.2.8-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
 | 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion Accounting Preview」，数据独立 |
 | 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
 

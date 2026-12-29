@@ -12,7 +12,6 @@ import android.util.Log
 import android.view.*
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
-import androidx.activity.OnBackPressedCallback
 import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateObserver
@@ -107,6 +106,7 @@ internal class GlassBridge(
 
             override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
                 super.onWindowFocusChanged(hasWindowFocus)
+                if (!hasWindowFocus && started) back.invalidate()
                 if (hasWindowFocus && started && pendingAmountKey != null) scheduleFrame()
             }
         }
@@ -191,6 +191,8 @@ internal class GlassBridge(
 
     fun keyboardInset() = imeBottom
 
+    fun invalidateBack() = back.invalidate()
+
     private var imeBottom = 0
     private var darkMode = false
     private var barStyle = 0
@@ -221,13 +223,14 @@ internal class GlassBridge(
     var page: GlassPage? = null
         private set
 
+    private var presentedTab = -1
+    private var presentedDestination: Destination? = null
+    private var reducedMotion = false
     private val back =
-        object : OnBackPressedCallback(false) {
-            override fun handleOnBackPressed() {
-                val now = System.nanoTime()
-                navigateBack()
-                trace.action("back", now, now, true)
-            }
+        GlassBack(::backLayer, ::submitBack) {
+            val now = System.nanoTime()
+            navigateBack()
+            trace.action("back", now, now, true)
         }
     private val observer = SnapshotStateObserver { action ->
         main.post { if (!closed) action() }
@@ -361,6 +364,9 @@ internal class GlassBridge(
                 val surfaceId = current.surfaceId
                 if (surfaceId != page?.surfaceId) visibleNodes = emptyArray()
                 page = current
+                presentedTab = model.tab
+                presentedDestination = model.modal ?: model.stack.lastOrNull()
+                reducedMotion = reduced
                 pendingAmountKey =
                     if (current.route == "quick" && !current.overlayVisible && model.session.quick.focusAmount)
                         current.rows.firstOrNull {
@@ -420,20 +426,59 @@ internal class GlassBridge(
     }
 
     private fun updateBack() {
-        back.isEnabled =
+        back.refresh(
             editor.key != null ||
                 model.modal != null ||
                 model.stack.isNotEmpty() ||
                 page?.back != null ||
                 model.tab != 0
+        )
+    }
+
+    private fun backBlocked() =
+        model.session.saving || model.session.busy && page?.route?.startsWith("connect/") == true
+
+    private fun backLayer(): GlassBack.Layer? {
+        val current = page ?: return null
+        if (!started || closed || backBlocked()) return null
+        // Model changes can predate their rendered frame. Never pop the new page with a
+        // completion that belonged to the old one, even if both routes have the same title.
+        if (
+            !presenter.floating &&
+                (presentedTab != model.tab ||
+                    presentedDestination !== (model.modal ?: model.stack.lastOrNull()))
+        )
+            return null
+        val plain = editor.key == null && !presenter.floating
+        val pageBack = plain && current.back == null && !current.overlayVisible
+        val history = pageBack && model.modal == null && model.stack.isNotEmpty()
+        // Pickers can be a real sheet or a nested sheet page. The renderer knows whether the
+        // anchor instead resolved to a compact menu. Never preview through a confirmation.
+        val picker = plain && current.overlayVisible && !current.commandMenu && current.alertRow() == null
+        return GlassBack.Layer(
+            current.surfaceId,
+            editor.key,
+            !reducedMotion && (history || pageBack && model.modal != null || picker),
+            history || current.commandMenu,
+        )
+    }
+
+    private fun submitBack(phase: Int, progress: Float, edge: Int) {
+        loop.submit { handle ->
+            val handled = predictiveBack(handle, phase, progress, edge)
+            if (phase != GlassBack.PROGRESS && Log.isLoggable(GlassTrace.TAG, Log.DEBUG))
+                Log.d(
+                    GlassTrace.TAG,
+                    "stage=predictiveBack phase=$phase edge=$edge native=$handled",
+                )
+            if (phase == GlassBack.COMMIT && !handled)
+                main.post { if (!closed) back.finished(pop = true) }
+        }
+        host.scheduleFrame()
     }
 
     private fun navigateBack() {
-        if (
-            model.session.saving ||
-                model.session.busy && page?.route?.startsWith("connect/") == true
-        )
-            return
+        if (backBlocked()) return
         if (editor.key != null) {
             editor.end()
             return
@@ -448,6 +493,10 @@ internal class GlassBridge(
     }
 
     fun onEvent(key: String, value: String, x: Float, y: Float, w: Float, h: Float) {
+        if (key == "back" && (value == "predictive" || value == "predictiveMenu")) {
+            main.post { if (!closed) back.finished(pop = value == "predictive") }
+            return
+        }
         val original = page ?: return
         val posted = System.nanoTime()
         main.post {
@@ -494,7 +543,8 @@ internal class GlassBridge(
         val current = page ?: return false
         when (key) {
             "back" -> {
-                if (value.isEmpty()) navigateBack()
+                if (value == "submenu" && current.commandMenu) back.handleOnBackPressed()
+                else if (value.isEmpty()) navigateBack()
                 else if (presenter.floating) return false
                 else if (!current.popHistory(value)) return false
             }
@@ -511,6 +561,13 @@ internal class GlassBridge(
             }
             else -> {
                 val action = current.events[key] ?: return false
+                // Virtual menu buttons go through UiUi's real selection path. It sends
+                // the final key without this marker once its glass has been removed.
+                if (current.commandMenu && value == "command") {
+                    loop.submit { activateCommand(it, key) }
+                    host.scheduleFrame()
+                    return true
+                }
                 editor.end()
                 guarded { action(value) }
             }
@@ -691,6 +748,13 @@ internal class GlassBridge(
 
     private external fun trim(handle: Long)
 
+    private external fun predictiveBack(
+        handle: Long,
+        phase: Int,
+        progress: Float,
+        edge: Int,
+    ): Boolean
+
     private external fun update(
         handle: Long,
         rows: Array<Array<String>>,
@@ -701,6 +765,8 @@ internal class GlassBridge(
     )
 
     private external fun nodes(handle: Long): Array<Array<String>>
+
+    private external fun activateCommand(handle: Long, key: String)
 
     private external fun scroll(handle: Long, forward: Boolean): Boolean
 

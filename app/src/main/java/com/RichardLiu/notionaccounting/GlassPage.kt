@@ -43,8 +43,28 @@ internal class GlassMemory {
     var overlay by mutableStateOf<GlassOverlay?>(null)
 }
 
+internal class MenuCommand(
+    val title: String,
+    val icon: String,
+    val detail: String = "",
+    val divider: Boolean = false,
+    val selected: Boolean? = null,
+    val options: List<MenuCommand> = emptyList(),
+    val perform: (() -> Unit)? = null,
+) {
+    init {
+        require((perform == null) == options.isNotEmpty() && options.all { it.options.isEmpty() })
+    }
+}
+
 internal sealed class GlassOverlay(val title: String) {
     val surfaceId = nextSurfaceId.incrementAndGet()
+
+    class Commands(
+        title: String,
+        val anchor: String,
+        val items: List<MenuCommand>,
+    ) : GlassOverlay(title)
 
     class Choose(
         title: String,
@@ -82,6 +102,7 @@ internal class GlassPage(
     private val activeOverlay: GlassOverlay? = memory.overlay,
 ) {
     val overlayVisible = activeOverlay != null
+    val commandMenu = activeOverlay is GlassOverlay.Commands
     val surfaceId = activeOverlay?.surfaceId ?: memory.surfaceId
     val s: LedgerSession
         get() = model.session
@@ -233,6 +254,14 @@ internal class GlassPage(
     fun top(title: String, icon: String, action: () -> Unit) =
         row("top", title, icon = icon) { action() }
 
+    fun more(items: () -> List<MenuCommand>) {
+        val label = "更多操作"
+        top(label, "More") {
+            if (memory.overlay == null)
+                memory.overlay = GlassOverlay.Commands(label, sourceKey, items())
+        }
+    }
+
     fun action(
         title: String,
         tone: String = "blue",
@@ -371,6 +400,40 @@ internal class GlassPage(
         title = value.title
         onBack { dismiss() }
         when (value) {
+            is GlassOverlay.Commands -> {
+                fun command(item: MenuCommand, option: Boolean) {
+                    val flags = buildList {
+                        add("plain")
+                        add("command")
+                        if (option) add("option")
+                        if (item.options.isNotEmpty()) add("submenu")
+                        if (item.divider) add("divider")
+                        if (item.selected != null) add("checkable")
+                        if (item.selected == true) add("selected")
+                    }
+                    // A line also works in a scrollable sheet if there is no live
+                    // navigation item (for example, after recreating the window).
+                    row(
+                        "line",
+                        item.title,
+                        if (item.selected == true) "✓" else "",
+                        detail = item.detail,
+                        icon = item.icon,
+                        flags = flags.joinToString(","),
+                    ) {
+                        if (memory.overlay === value && item.perform != null) {
+                            dismiss()
+                            item.perform()
+                        }
+                    }
+                }
+                // The native menu owns its child stack. Keep the options addressable
+                // by stable keys for TalkBack without remounting the root on each step.
+                for (item in value.items) {
+                    command(item, false)
+                    for (child in item.options) command(child, true)
+                }
+            }
             is GlassOverlay.Choose -> {
                 if (value.options.size > 14) {
                     input("搜索", value.filter, "搜索选项") {
@@ -450,14 +513,18 @@ internal class GlassPage(
         val path = if (overlay) "$route/overlay" else route
         // Only a compact set of choices on a live source can use an anchored menu.
         // Search, nested forms and recovery after recreation retain the full page sheet.
-        val choice = memory.overlay as? GlassOverlay.Choose
+        val choice = activeOverlay as? GlassOverlay.Choose
+        val commands = activeOverlay as? GlassOverlay.Commands
         val anchor =
-            choice
-                ?.takeIf { overlay && depth == 0 && it.options.size in 1..14 }
-                ?.anchor
-                .orEmpty()
+            when {
+                !overlay || depth != 0 -> ""
+                commands != null -> commands.anchor
+                choice != null && choice.options.size in 1..14 -> choice.anchor
+                else -> ""
+            }
         val navigation =
             flags +
+                (if (commands != null) ",commands" else "") +
                 (if (anchor.isNotEmpty() && choice?.category == true) ",category" else "") +
                 (if (back != null && !overlay) ",guard" else "") +
                 (if (s.saving || s.busy && route.startsWith("connect/")) ",saving" else "")
@@ -467,7 +534,9 @@ internal class GlassPage(
                 path,
                 title,
                 if (route == "quickTile") "0" else model.tab.toString(),
-                "",
+                // A replacement can have the same title and route during a settling pop.
+                // Send only the in-process presentation identity, never a ledger identifier.
+                surfaceId.toString(),
                 "",
                 "",
                 navigation,
@@ -479,7 +548,8 @@ internal class GlassPage(
                 if (depth == 0 && !overlay) "$layoutGeneration/${s.mask}" else "",
                 *parentTitles.toTypedArray(),
             )
-        if (route != "quickTile" && s.message.isNotEmpty()) row("toast", s.message)
+        if (commands == null && route != "quickTile" && s.message.isNotEmpty())
+            row("toast", s.message)
         return arrayOf(header, *rows.toTypedArray())
     }
 }

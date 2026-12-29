@@ -326,6 +326,104 @@ class LedgerFlowTest {
     }
 
     @Test
+    fun recordCommandsKeepFiltersAndTotalsAndIgnoreDismissedActions() {
+        main { model.session.demoMode(true) }
+        tab(2)
+        val original = snapshot()
+        fun commands() = main {
+            val page = presenter.render()
+            val anchor = page.rows.single { it[2] == "更多操作" }[1]
+            page.events.getValue(anchor)("")
+            val menu = presenter.render()
+            val header = presenter.frame(menu).first()
+            assertTrue(menu.commandMenu)
+            assertEquals(anchor, header[11])
+            assertEquals(menu.surfaceId.toString(), header[4])
+            assertEquals(2, menu.rows.count { "option" in it[7] })
+            assertTrue(menu.rows.all { "command" in it[7] })
+            menu
+        }
+        fun amounts() = main {
+            val balance = presenter.render().rows.single { it[0] == "balance" }
+            listOf(balance[3], balance[9], balance[10])
+        }
+        fun entries() = main {
+            presenter.render().rows.filter { it[0] == "line" && it[3].endsWith(" CNY") }
+        }
+        val total = amounts()
+        val before = entries().map { it[2] }
+        assertTrue(before.size > 1)
+        val cancelled = commands()
+        back()
+        main {
+            val oldKey = cancelled.rows.single { it[2] == "隐藏金额" }[1]
+            cancelled.events.getValue(oldKey)("")
+            assertFalse(model.session.mask)
+        }
+        commands()
+        tap("最早在前")
+        assertEquals(before.reversed(), entries().map { it[2] })
+        assertEquals(total, amounts())
+        assertEquals("✓", commands().rows.single { it[2] == "最早在前" }[3])
+        tap("按日期分组")
+        assertTrue(entries().all { it[4].matches(Regex("""\d{4}-\d\d-\d\d · .+""")) })
+        assertEquals(total, amounts())
+        commands()
+        tap("查看全部日期")
+        event("", "segment", "2")
+        assertTrue(has("工资"))
+        assertFalse(has("吃饭"))
+        assertEquals(Search(type = "收入", allTime = true), main { model.session.search })
+        commands()
+        tap("只看所选月份")
+        assertEquals(Search(type = "收入"), main { model.session.search })
+        event("", "segment", "0")
+        commands()
+        tap("隐藏金额")
+        assertTrue(amounts().all { it == "••••••" })
+        assertTrue(entries().all { it[3].startsWith("••••••") })
+        commands()
+        tap("显示金额")
+        assertEquals(total, amounts())
+        commands()
+        tap("筛选流水")
+        assertEquals("filter", main { model.modal?.route })
+        back()
+        assertTrue(has("更多操作"))
+        assertSame(original, snapshot())
+        assertEquals(0, secretWrites)
+    }
+
+    @Test
+    fun recordsSortBeforePaginationAndKeepTheSelectedOrderAcrossMonths() {
+        val rows = syntheticReviewRows().take(1959)
+        main {
+            model.session.save(close = false) { book ->
+                val pending = book.edit(*rows.toTypedArray())
+                pending.importLegacy(rows, pending.activeAccounts.first(), Direction.EXPENSE)
+            }
+        }
+        settled { model.session.current.entries.size == rows.size }
+        val entries = snapshot().entries
+        tab(2)
+        fun displayed() = main {
+            presenter.render().rows.filter { it[3] == "−1.20 CNY" }.map { it[2] }
+        }
+        assertEquals(entries.take(50).map { it.category }, displayed())
+        tap("更多操作")
+        tap("最早在前")
+        val expected = entries.asReversed().take(50).map { it.category }
+        assertEquals(expected, displayed())
+        tap("共 1959 条")
+        tap("第 2 页")
+        assertEquals(entries.asReversed().drop(200).take(50).map { it.category }, displayed())
+        event(main { presenter.render().rows.single { it[0] == "period" }[2] }, "period", "0")
+        assertTrue(displayed().isEmpty())
+        tap("返回本月")
+        assertEquals(expected, displayed())
+    }
+
+    @Test
     fun quickDraftIsSharedAcrossTabsAndOnlyUntilBookChanges() {
         val original = layoutKey()
         field("金额", "71.60")

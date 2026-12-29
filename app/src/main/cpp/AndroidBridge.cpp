@@ -382,6 +382,10 @@ JNIEXPORT void JNICALL BRIDGE(focus)(JNIEnv *env, jobject, jlong handle, jstring
     });
 }
 
+JNIEXPORT void JNICALL BRIDGE(activateCommand)(JNIEnv *env, jobject, jlong handle, jstring key) {
+    run(env, handle, [&](Session &s) { s.ledger->activateCommand(stringFrom(env, key)); });
+}
+
 JNIEXPORT jboolean JNICALL BRIDGE(scroll)(JNIEnv *env, jobject, jlong handle, jboolean forward) {
     bool handled = false;
     run(env, handle, [&](Session &s) { handled = s.ledger->scroll(forward); });
@@ -404,6 +408,7 @@ JNIEXPORT void JNICALL BRIDGE(onResizeSurface)(JNIEnv *env, jobject, jlong handl
 
 JNIEXPORT void JNICALL BRIDGE(onDetachSurface)(JNIEnv *env, jobject, jlong handle) {
     run(env, handle, [](Session &s) {
+        s.ledger->predictiveBack(GlassLedger::BackPhase::Cancel);
         s.host->cancelAllInput();
         s.host->detachSurface();
     });
@@ -472,12 +477,29 @@ JNIEXPORT void JNICALL BRIDGE(environment)(JNIEnv *env, jobject, jlong handle, j
     });
 }
 
+JNIEXPORT jboolean JNICALL BRIDGE(predictiveBack)(JNIEnv *env, jobject, jlong handle, jint phase,
+                                                  jfloat progress, jint edge) {
+    using Phase = GlassLedger::BackPhase;
+    if (phase < static_cast<int>(Phase::Start) || phase > static_cast<int>(Phase::Commit))
+        return false;
+    bool handled = false;
+    run(env, handle, [&](Session &s) {
+        const auto event = static_cast<Phase>(phase);
+        if (event == Phase::Start)
+            s.host->cancelAllInput();
+        handled = s.ledger->predictiveBack(event, progress, edge == 1);
+    });
+    return handled;
+}
+
 JNIEXPORT void JNICALL BRIDGE(onPointerEvent)(JNIEnv *env, jobject, jlong handle, jint phase, jint id,
                                               jint kind, jdouble x, jdouble y, jdouble pressure, jint buttons,
                                               jint modifiers, jdouble time) {
     if (phase < 0 || phase > 3)
         return;
     run(env, handle, [&](Session &s) {
+        if (s.ledger->hasPredictiveBack())
+            return;
         auto pointer = kind == 1   ? uiui::PointerKind::Touch
                        : kind == 2 ? uiui::PointerKind::Pen
                                    : uiui::PointerKind::Mouse;

@@ -152,6 +152,7 @@ class Pen {
 constexpr int density = 4;
 constexpr auto bars = "M3 6 H3.4 M8 6 H21 M3 12 H3.4 M8 12 H21 M3 18 H3.4 M8 18 H21";
 constexpr auto chevrons = "M5.5 9 L12 3 L18.5 9 M5.5 15 L12 21 L18.5 15";
+constexpr auto sort = "M6.8 20 V4 M2.8 8 L6.8 4 L10.8 8 M17.2 4 V20 M13.2 16 L17.2 20 L21.2 16";
 
 } // namespace
 
@@ -163,13 +164,19 @@ ImagePtr Glyphs::icon(std::string name, int points) {
         return it->second;
     const auto path = name == "bars" || name == "list" ? bars
                       : name == "chevrons"             ? chevrons
+                      : name == "sort"                 ? sort
+                      : name == "more"                 ? ""
                                                        : path_(name);
-    if (path.empty())
+    if (path.empty() && name != "more")
         return nullptr;
     const int side = density * points;
     auto pixels = std::make_shared<Pixels>(side, side);
     Pen pen(*pixels, side / 24., 0, 0, points < 17 ? 2.5 : 1.9);
-    pen.stroke(path);
+    if (name == "more") {
+        for (double x : {5., 12., 19.})
+            pen.disc(x, 12, 1.95);
+    } else
+        pen.stroke(path);
     auto result =
         uiui::Image::fromSource(pixels, density)->withRenderingMode(uiui::ImageRenderingMode::AlwaysTemplate);
     cache_.emplace(key, result);

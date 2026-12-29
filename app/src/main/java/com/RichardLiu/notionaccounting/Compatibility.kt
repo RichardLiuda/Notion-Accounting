@@ -13,6 +13,7 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -83,6 +84,12 @@ private fun GlassSetting(model: MobileModel) {
 
 private data class StackFrame(val page: Destination, val depth: Int, val tab: Int)
 
+private class BackPreview(val frame: StackFrame, edge: Int) {
+    val direction = if (edge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+    val progress = Animatable(0f)
+    var committing = false
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CompatibilityNavigation(vm: MobileModel) {
@@ -92,13 +99,20 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
         if (vm.stack.size >= 2) vm.stack[vm.stack.lastIndex - 1]
         else Destination(Pages.roots[vm.tab], Pages.titles[vm.tab])
     val layers = rememberSaveableStateHolder()
-    val transition = remember { Animatable(0f) }
+    val frame = StackFrame(page, vm.stack.size, vm.tab)
+    val navigation = updateTransition(frame, label = "账本导航")
     val reduced = LocalReduced.current
     val density = LocalDensity.current
     val active = vm.modal
     // Keep the last editor mounted until the system sheet finishes moving out.
     var mounted by remember { mutableStateOf(active) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    fun canDismiss() =
+        !vm.session.saving && !(vm.session.busy && vm.modal?.route?.startsWith("connect/") == true)
+    val sheetState =
+        rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { it != SheetValue.Hidden || vm.modal == null || canDismiss() },
+        )
     LaunchedEffect(active) {
         if (active != null) mounted = active
         else if (mounted != null) {
@@ -106,27 +120,57 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
             mounted = null
         }
     }
-    var gesture by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<BackPreview?>(null) }
     var gestureDestination by remember { mutableStateOf<Destination?>(null) }
-    PredictiveBackHandler(enabled = active == null && (vm.stack.isNotEmpty() || vm.tab != 0)) {
-        events ->
+    PredictiveBackHandler(
+        enabled = active == null && mounted == null && (frame.depth > 0 || frame.tab != 0)
+    ) { events ->
+        // During a push AnimatedContent still owns the parent's SaveableStateProvider. Never
+        // mount it twice, and never complete a gesture on a new editor opened in the meantime.
+        val canPreview =
+            frame.depth > 0 &&
+                !reduced &&
+                previous.route != page.route &&
+                navigation.currentState == frame &&
+                !navigation.isRunning
+        val blocked = preview?.committing == true || vm.session.saving
+        fun current() =
+            !blocked &&
+                !vm.session.saving &&
+                vm.modal == null &&
+                vm.tab == frame.tab &&
+                vm.stack.size == frame.depth &&
+                (frame.depth == 0 || vm.stack.lastOrNull() === page)
+        var local: BackPreview? = null
         try {
             events.collect { event ->
-                if (vm.stack.isNotEmpty() && !reduced) {
-                    gesture = true
-                    transition.snapTo(event.progress)
+                if (canPreview && event.swipeEdge != BackEventCompat.EDGE_NONE && current()) {
+                    val gesture =
+                        local
+                            ?: BackPreview(frame, event.swipeEdge).also {
+                                local = it
+                                preview = it
+                            }
+                    gesture.progress.snapTo(event.progress)
                 }
             }
-            if (gesture) {
-                transition.animateTo(1f, tween(120))
-                gestureDestination = previous
+            if (!current()) return@PredictiveBackHandler
+            // A second gesture can cancel the previous handler's coroutine. Once Android has
+            // committed, finish this one transition exactly once before accepting another.
+            withContext(NonCancellable) {
+                local?.let {
+                    it.committing = true
+                    it.progress.animateTo(1f, tween(120))
+                }
+                if (current()) {
+                    if (local != null) gestureDestination = previous
+                    if (frame.depth == 0) vm.tab = 0 else vm.close()
+                }
             }
-            if (vm.stack.isEmpty()) vm.tab = 0 else vm.close()
         } catch (_: CancellationException) {
-            withContext(NonCancellable) { transition.animateTo(0f, tween(135)) }
+            local?.let { withContext(NonCancellable) { it.progress.animateTo(0f, tween(135)) } }
         } finally {
-            gesture = false
-            withContext(NonCancellable) { transition.snapTo(0f) }
+            if (preview === local) preview = null
         }
     }
 
@@ -209,57 +253,16 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
             }
         }
     }
-    Box(
-        Modifier.fillMaxSize()
-            .background(colors.canvas)
-            .windowInsetsPadding(
-                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
-            )
-    ) {
-        Box(Modifier.fillMaxSize().navigationBarsPadding()) {
-            if (gesture && previous != page)
-                Box(
-                    Modifier.graphicsLayer {
-                        translationX = -size.width * .22f * (1f - transition.value)
-                        alpha = .55f + .45f * transition.value
-                    }
-                ) {
-                    layers.SaveableStateProvider(previous.route) { ClientScreen(previous) }
-                }
-            Box(Modifier.graphicsLayer { translationX = size.width * transition.value }) {
-                AnimatedContent(
-                    targetState = StackFrame(page, vm.stack.size, vm.tab),
-                    contentKey = { it.page.route },
-                    transitionSpec = {
-                        when {
-                            reduced ||
-                                initialState.tab != targetState.tab ||
-                                gestureDestination == targetState.page ->
-                                EnterTransition.None togetherWith ExitTransition.None
-                            targetState.depth > initialState.depth ->
-                                slideInHorizontally(tween(275)) { it } togetherWith
-                                    (slideOutHorizontally(tween(275)) { -it / 4 } +
-                                        fadeOut(tween(275), .65f))
-                            else ->
-                                (slideInHorizontally(tween(245)) { -it / 4 } +
-                                    fadeIn(tween(245), .65f)) togetherWith
-                                    slideOutHorizontally(tween(245)) { it }
-                        }.apply {
-                            targetContentZIndex =
-                                if (targetState.depth > initialState.depth) 1f else -1f
-                        }
-                    },
-                    label = "账本导航",
-                ) { frame ->
-                    layers.SaveableStateProvider(frame.page.route) { ClientScreen(frame.page) }
-                }
-                LaunchedEffect(page) {
-                    withFrameNanos {}
-                    gestureDestination = null
-                }
-            }
-        }
-        if (vm.stack.isEmpty() && WindowInsets.ime.getBottom(density) == 0) {
+    // Keep the preview's list and its SaveableStateProvider alive as they move from the
+    // background into AnimatedContent. A second mount in the same frame loses scroll state.
+    val renderPage by rememberUpdatedState<@Composable (Destination) -> Unit> { item ->
+        layers.SaveableStateProvider(item.route) { ClientScreen(item) }
+    }
+    val pageLayer = remember { movableContentOf<Destination> { item -> renderPage(item) } }
+
+    @Composable
+    fun BoxScope.BottomTabs() {
+        if (WindowInsets.ime.getBottom(density) == 0) {
             val symbols = listOf(Symbol.Plus, Symbol.Chart, Symbol.Bars, Symbol.Gear)
             // A solid bar avoids recording and blurring the whole screen on every scroll.
             val shape = RoundedCornerShape(36.dp)
@@ -306,15 +309,77 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
             }
         }
     }
+    Box(
+        Modifier.fillMaxSize()
+            .background(colors.canvas)
+            .windowInsetsPadding(
+                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
+            )
+    ) {
+        Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+            val gesture = preview?.takeIf { it.frame == frame && active == null }
+            if (gesture != null)
+                Box(
+                    Modifier.fillMaxSize()
+                        .clearAndSetSemantics {}
+                        .graphicsLayer {
+                            val progress = gesture.progress.value
+                            translationX = -gesture.direction * size.width * .22f * (1f - progress)
+                            alpha = .55f + .45f * progress
+                        }
+                ) {
+                    pageLayer(previous)
+                    if (frame.depth == 1) BottomTabs()
+                }
+            Box(
+                Modifier.graphicsLayer {
+                    translationX =
+                        if (gesture == null) 0f
+                        else gesture.direction * size.width * gesture.progress.value
+                }
+            ) {
+                navigation.AnimatedContent(
+                    contentKey = { it.page.route },
+                    transitionSpec = {
+                        when {
+                            reduced ||
+                                initialState.tab != targetState.tab ||
+                                gestureDestination == targetState.page ->
+                                EnterTransition.None togetherWith ExitTransition.None
+                            targetState.depth > initialState.depth ->
+                                slideInHorizontally(tween(275)) { it } togetherWith
+                                    (slideOutHorizontally(tween(275)) { -it / 4 } +
+                                        fadeOut(tween(275), .65f))
+                            else ->
+                                (slideInHorizontally(tween(245)) { -it / 4 } +
+                                    fadeIn(tween(245), .65f)) togetherWith
+                                    slideOutHorizontally(tween(245)) { it }
+                        }.apply {
+                            targetContentZIndex =
+                                if (targetState.depth > initialState.depth) 1f else -1f
+                        }
+                    },
+                ) { layer ->
+                    pageLayer(layer.page)
+                }
+                LaunchedEffect(page) {
+                    withFrameNanos {}
+                    gestureDestination = null
+                }
+            }
+        }
+        if (vm.stack.isEmpty()) BottomTabs()
+    }
     mounted?.let { sheet ->
         val connection = sheet.route.startsWith("connect/")
         ModalBottomSheet(
-            onDismissRequest = { if (!vm.session.saving) vm.modal = null },
+            onDismissRequest = { if (sheet === vm.modal && canDismiss()) vm.modal = null },
             sheetState = sheetState,
             properties =
                 ModalBottomSheetProperties(
+                    shouldDismissOnBackPress = canDismiss(),
                     securePolicy =
-                        if (connection) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
+                        if (connection) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
                 ),
             containerColor = colors.canvas,
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),

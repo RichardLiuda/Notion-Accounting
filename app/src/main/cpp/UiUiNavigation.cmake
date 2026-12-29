@@ -27,7 +27,60 @@ endfunction()
 # Use the previous page's back item as a template image when system resources
 # are absent. Resolve it before fitting the platter, including on the first
 # frame of a push. Minimal affects the button, never the history row's title.
+# Android also activates a primary menu after the model supplies its commands
+# (including TalkBack). Route that event through the same bar presenter as a
+# touch so the live item, platter and LiquidMorph portals stay in sync.
+# A system back gesture can come from either physical edge in one locale.
+# Follow the relative position of the two real cards throughout the interactive
+# pop, including its finishing/cancelling spring. Only title travel and clipping
+# depend on the gesture. Buttons, text layout and history keep the bar's RTL.
 ledger_navigation_source(Views/NavigationBar/Internal/ContentView.cpp
+[=[#include "UiUi/Controllers/ViewController.h"]=]
+[=[#include "UiUi/Controllers/ViewController.h"
+#include "UiUi/Controllers/Transition/TransitionCoordinator.h"]=]
+[=[        if (trailingPage) {
+            contentX = (rtl ? -1 : 1) * size.width * amount;
+            clipX = contentX;
+        } else {
+            contentX = (rtl ? 0.3 : -0.3) * size.width * amount;
+            clipX = (rtl ? 1 : -0.3) * size.width * amount;
+            clipWidth = size.width * (rtl ? 1 : 1 - 0.7 * amount);
+        }]=]
+[=[        bool slideLeft = rtl;
+        const auto owner = bar->viewControllerForAncestor();
+        const auto coordinator = owner ? owner->transitionCoordinator() : nullptr;
+        const auto context = coordinator ? coordinator->context() : nullptr;
+        if (context && context->initiallyInteractive() && context->operation() == TransitionOperation::Pop) {
+            const auto from = context->viewForKey(TransitionKey::From);
+            const auto to = context->viewForKey(TransitionKey::To);
+            if (from && to) {
+                const auto origin = from->convertPointToView(from->bounds().origin, to);
+                if (origin && std::abs(origin->x - to->bounds().origin.x) > 1)
+                    slideLeft = origin->x < to->bounds().origin.x;
+            }
+        }
+        if (trailingPage) {
+            contentX = (slideLeft ? -1 : 1) * size.width * amount;
+            clipX = contentX;
+        } else {
+            contentX = (slideLeft ? 0.3 : -0.3) * size.width * amount;
+            clipX = (slideLeft ? 1 : -0.3) * size.width * amount;
+            clipWidth = size.width * (slideLeft ? 1 : 1 - 0.7 * amount);
+        }]=]
+[=[        button->setAction([weakItem, weakButton](auto) {
+            if (auto current = weakItem.lock()) {
+                current->performActionWithSender(weakButton.lock());]=]
+[=[        button->setAction([weakItem, weakButton, owner = bar_](auto) {
+            if (auto current = weakItem.lock()) {
+                if (current->menuIsPrimary()) {
+                    const auto bar = owner.lock();
+                    const auto button = weakButton.lock();
+                    if (bar && button) {
+                        bar->presentMenu(current, button);
+                    }
+                    return;
+                }
+                current->performActionWithSender(weakButton.lock());]=]
 [=[            backButton_->setImage(indicator_);
         }
         // Show the chevron alone unless the previous item sets an explicit back title.
@@ -50,7 +103,14 @@ ledger_navigation_source(Views/NavigationBar/Internal/ContentView.cpp
 # Run the history action after finishDismissal releases its glass and portal.
 # A new dismissal after reversal replaces the old selection. Forced removal
 # during a stack change cancels it and tears down the morph immediately.
+# A bar menu always asks for animation, including on outside taps. Honor
+# Reduce Motion for the records menu on both legs without changing history.
 ledger_navigation_source(Menus/ContextMenu/Internal/ContextMenuView.cpp
+[=[void ContextMenuView::present(bool animated) {]=]
+[=[void ContextMenuView::present(bool animated) {
+    if (menu_ && menu_->identifier() == "ledger.records.reduced") {
+        animated = false;
+    }]=]
 [=[#include "UiUi/Menus/Action/Action.h"]=]
 [=[#include "UiUi/Menus/Action/Action.h"
 #include "UiUi/Text/StringLayout/StringLayout.h"]=]
@@ -74,9 +134,22 @@ ledger_navigation_source(Menus/ContextMenu/Internal/ContextMenuView.cpp
         if (!animated && usesBasicMorph()) {]=]
 [=[void ContextMenuView::dismiss(DismissalReason reason, bool animated, std::function<void()> alongside) {
     const bool history = source_.backButtonOffset != 0;
+    const bool commands = menu_ && menu_->identifier().starts_with("ledger.records.");
+    if (commands && menu_->identifier() == "ledger.records.reduced") {
+        animated = false;
+    }
     if (history) {
         setDidDismiss(reason == DismissalReason::Selection ? std::move(alongside) : nullptr);
         alongside = {};
     }
     if (dismissing_) {
-        if (!animated && (history || usesBasicMorph())) {]=])
+        if (!animated && (history || commands || usesBasicMorph())) {]=])
+
+# UiUi's one-line menu row is 42 pt at the default content size. Keep a 44 pt
+# touch target for the ledger commands, even with the smallest Android font.
+ledger_navigation_source(Menus/ContextMenu/Internal/ListView.cpp
+[=[    l.minimumRowHeight = scaled(l.title, metrics::itemTopToFirstBaseline + metrics::itemLastBaselineToBottom);]=]
+[=[    l.minimumRowHeight = scaled(l.title, metrics::itemTopToFirstBaseline + metrics::itemLastBaselineToBottom);
+    if (menu_ && menu_->identifier().starts_with("ledger.records.")) {
+        l.minimumRowHeight = std::max(44.0, l.minimumRowHeight);
+    }]=])

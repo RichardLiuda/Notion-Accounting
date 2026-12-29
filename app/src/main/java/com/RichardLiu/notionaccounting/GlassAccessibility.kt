@@ -53,6 +53,7 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
             val title =
                 when {
                     key == "page" -> page.title
+                    key == "back" && value == "submenu" -> "返回更多操作"
                     key == "back" ->
                         if (page.model.modal != null || page.back != null) "关闭" else "返回"
                     key == "tab" -> tabs.getOrNull(index).orEmpty()
@@ -60,6 +61,8 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
                     row[0] == "balance" ->
                         "${row[2]}，${row[3]}，收入 ${row[9]}，支出 ${row[10]}，${row[4]}"
                     row[0] == "period" -> if (index in 0..2) "${row[2]}，${row[9 + index]}" else ""
+                    "command" in row[7].split(',') ->
+                        listOf(row[2], row[4]).filter { it.isNotBlank() }.joinToString("，")
                     row[0] in listOf("direction", "segment", "calendar", "keypad") ->
                         if (index >= 0) row.getOrNull(9 + index).orEmpty() else ""
                     row[0] == "input" && row[7].contains("secure") -> row[2]
@@ -130,10 +133,11 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
         val flags = row?.get(7).orEmpty().split(',')
         node.setBoundsInParent(item.bounds)
         node.isEnabled = "disabled" !in flags
-        node.isClickable = "tap" in flags || item.key in listOf("back", "tab")
+        val heading = "submenu" in flags && item.value != "command"
+        node.isClickable = !heading && ("tap" in flags || item.key in listOf("back", "tab"))
         node.isFocusable = true
         if (kind == "readout") node.liveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        node.isHeading = kind == "section" || item.key == "page"
+        node.isHeading = heading || kind == "section" || item.key == "page"
         node.className =
             when {
                 kind == "input" -> "android.widget.EditText"
@@ -149,6 +153,10 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
         if (kind == "toggle") {
             node.isCheckable = true
             node.isChecked = row[3] == "1"
+        }
+        if ("checkable" in flags) {
+            node.isCheckable = true
+            node.isChecked = "selected" in flags
         }
         if (kind == "input") {
             node.isPassword = "secure" in flags

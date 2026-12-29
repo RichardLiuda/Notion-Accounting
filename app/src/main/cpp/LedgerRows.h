@@ -325,9 +325,13 @@ inline Cell measure(const Row &r, const Style &s, double w) {
             m.valueHeight *= 2;
         m.height = std::max(58., m.titleHeight + m.valueHeight + 13.);
     } else if (r.kind == "period" && r.extras.size() == 3) {
-        m.trailing = std::max(58., width(r.extras[1], s.type(16)) + 16);
-        m.titleHeight = height(r.title, s.type(16), w - m.trailing - 96, 0, FontWeight::Semibold);
-        m.height = std::max(46., m.titleHeight + 12);
+        m.trailing = std::max(66., width(r.extras[1], s.type(16), FontWeight::Medium) + 28);
+        // Keep the full date and both 44pt arrows readable at accessibility sizes.
+        const auto title = width(r.title, s.type(16), FontWeight::Semibold);
+        m.stacked = title + 100 + m.trailing > w;
+        m.titleHeight = height(r.title, s.type(16), m.stacked ? w - 8 : w - m.trailing - 100, 0,
+                               FontWeight::Semibold);
+        m.height = std::max(46., std::ceil(s.type(16) * 1.4) + 12) + (m.stacked ? m.titleHeight + 8 : 0);
     } else if (r.kind == "balance" && r.extras.size() == 2) {
         const double span = std::max(1., w - 40);
         m.titleHeight = std::max(44., height(r.title, s.type(15), span - 32, 0, FontWeight::Medium) + 8);
@@ -560,26 +564,49 @@ inline void segment(const ViewPtr &parent, const Style &s, const Row &r, double 
     }
 }
 
+// Keep one material for the whole group. Button owns press tracking and
+// cancellation, while the glass owns the elastic lift of the group.
+inline std::shared_ptr<Button> toolbarButton(const ViewPtr &parent, Rect frame,
+                                             ButtonConfiguration config) {
+    auto button = std::make_shared<Button>(ButtonType::System);
+    button->setFrame(frame);
+    button->setConfiguration(std::move(config));
+    button->titleLabel()->setAdjustsFontSizeToFitWidth(true);
+    button->titleLabel()->setMinimumScaleFactor(.75);
+    parent->addSubview(button);
+    return button;
+}
+
 // Momentary calendar actions are not a mutually exclusive mode selector.
 inline void period(const ViewPtr &parent, const Style &s, const Row &r, const Cell &m, double w,
                    std::vector<Target> &targets) {
-    const auto width = std::min(w - m.trailing - 8,
-                                std::max(186., rows::width(r.title, s.type(16), FontWeight::Semibold) + 90));
-    const double h = m.height;
-    block(parent, {0, 0, width, h}, s.group(), std::min(24., h / 2));
-    label(parent, r.title, {44, 0, std::max(1., width - 88), h}, s.type(16), s.primary(),
-          FontWeight::Semibold, TextAlignment::Center, 0);
+    const double y = m.stacked ? m.titleHeight + 8 : 0;
+    const double h = m.height - y;
+    const double width = m.stacked ? 100. : std::min(w - m.trailing - 12,
+        std::max(190., rows::width(r.title, s.type(16), FontWeight::Semibold) + 100));
+    const auto arrows = glass(s, parent, {0, y, width, h}, h / 2, {}, true);
+    const auto reset = glass(s, parent, {w - m.trailing, y, m.trailing, h}, h / 2, {}, true);
+    if (m.stacked)
+        label(parent, r.title, {4, 0, w - 8, m.titleHeight}, s.type(16), s.primary(),
+              FontWeight::Semibold, TextAlignment::Left, 0);
+    else
+        label(arrows.content, r.title, {44, 0, width - 88, h}, s.type(16), s.primary(),
+              FontWeight::Semibold, TextAlignment::Center);
     for (int i = 0; i < 3; ++i) {
-        auto button = std::make_shared<RowControl>();
+        ButtonConfiguration config;
+        config.contentInsets = {};
+        const double side = m.stacked ? width / 2 : 44;
+        Rect frame{i == 2 ? width - side : 0, 0, i == 1 ? m.trailing : side, h};
         if (i == 1) {
-            button->setFrame({w - m.trailing, 0, m.trailing, h});
-            label(button, r.extras[i], {0, 0, m.trailing - 3, h}, s.type(16), s.tone("blue"),
-                  FontWeight::Medium, TextAlignment::Right);
+            config.title = r.extras[i];
+            config.titleFont = Font::systemFont(s.type(16), FontWeight::Medium);
+            config.fontSize = s.type(16);
+            config.foregroundColor = s.contrast ? s.primary() : s.tone("blue");
         } else {
-            button->setFrame({i == 0 ? 0 : width - 44., 0, 44, h});
-            glyph(s, button, i == 0 ? "left" : "right", {13, (h - 18) / 2, 18, 18}, s.primary());
+            config.image = s.glyphs->icon(i == 0 ? "Left" : "Right", 21);
+            config.foregroundColor = s.primary();
         }
-        parent->addSubview(button);
+        auto button = toolbarButton(i == 1 ? reset.content : arrows.content, frame, std::move(config));
         tap(button, s, r, std::to_string(i));
         targets.push_back({r.key, std::to_string(i), button});
     }
@@ -588,13 +615,18 @@ inline void period(const ViewPtr &parent, const Style &s, const Row &r, const Ce
 inline void balance(const ViewPtr &parent, const Style &s, const Row &r, const Cell &m, double w,
                     std::vector<Target> &targets) {
     const double span = std::max(1., w - 40.);
-    const auto hide = std::make_shared<RowControl>();
-    hide->setFrame({0, 3, w, m.titleHeight});
-    parent->addSubview(hide);
-    const auto captionWidth = std::min(span - 30., width(r.title, s.type(15), FontWeight::Medium));
-    label(hide, r.title, {20, 0, captionWidth, m.titleHeight}, s.type(15), s.secondary(), FontWeight::Medium,
-          TextAlignment::Left, 0);
-    glyph(s, hide, r.icon, {28 + captionWidth, (m.titleHeight - 18) / 2, 18, 18}, s.secondary());
+    ButtonConfiguration config;
+    config.contentInsets = {0, 20, 0, 20};
+    config.foregroundColor = s.secondary();
+    config.title = r.title;
+    config.titleFont = Font::systemFont(s.type(15), FontWeight::Medium);
+    config.fontSize = s.type(15);
+    config.image = s.glyphs->icon(r.icon, 19);
+    config.imagePlacement = ButtonImagePlacement::Trailing;
+    config.imagePadding = 8;
+    const auto hide = toolbarButton(parent, {0, 3, w, m.titleHeight}, std::move(config));
+    hide->setContentHorizontalAlignment(ButtonHorizontalAlignment::Leading);
+    hide->titleLabel()->setNumberOfLines(0);
     tap(hide, s, r);
     targets.push_back({r.key, {}, hide});
     auto figure = label(parent, r.value, {20, m.titleHeight - 3, span, m.valueHeight},

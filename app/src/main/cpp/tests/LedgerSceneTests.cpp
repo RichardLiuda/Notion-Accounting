@@ -714,6 +714,187 @@ void keyboard(Scene &s) {
     require(s.node("amount").bounds.origin.y > 115, "keyboard offset not restored");
 }
 
+void predictiveBack() {
+    using Phase = GlassLedger::BackPhase;
+    Scene s;
+    auto &ledger = s.ledger;
+    const auto root = ledger.root();
+    const auto back = [&](Phase phase, double progress = 0., bool right = false) {
+        return ledger.predictiveBack(phase, progress, right);
+    };
+    const auto completed = [&] {
+        require(!ledger.hasPredictiveBack() && s.events.size() == 1 && s.events[0].key == "back" &&
+                    s.events[0].value == "predictive",
+                "Android completion must emit exactly one model pop");
+        s.events.clear();
+    };
+    const auto checkTitleMotion = [&] {
+        const auto nav = std::dynamic_pointer_cast<NavigationController>(root);
+        const auto bar = nav->navigationBar();
+        const auto coordinator = nav->transitionCoordinator();
+        const auto context = coordinator ? coordinator->context() : nullptr;
+        require(context && !bar->isRightToLeft(), "back motion changed the bar's layout direction");
+        // UiUi keeps the two title wrappers under a shared, stationary toolbar.
+        // Check their content AND clip extents against the moving page cards.
+        std::vector<std::shared_ptr<View>> clips;
+        for (const auto &group : bar->subviews())
+            if (group->layer()->name() == "NavigationBarUnderGlassContainer")
+                for (const auto &view : group->subviews())
+                    if (view->layer()->name() == "NavigationTitleClippingView")
+                        clips.push_back(view);
+        require(clips.size() == 2, "expected two moving navigation titles");
+        const auto x = [&](const std::shared_ptr<View> &view) {
+            const auto origin = view->convertDrawnPointToView(view->bounds().origin, s.window);
+            require(origin.has_value(), "detached title or card during predictive pop");
+            return origin->x;
+        };
+        const auto source = x(context->viewForKey(TransitionKey::From));
+        const auto parent = x(context->viewForKey(TransitionKey::To));
+        require(std::abs(x(clips[0]->subviews().front()) - source) < 1 &&
+                    std::abs(x(clips[1]->subviews().front()) - parent) < 1,
+                "title moved opposite its page during Android back");
+        const auto edge = [](const auto &clip) { return clip->bounds().size.width; };
+        const auto seam = source < parent ? x(clips[0]) + edge(clips[0]) - x(clips[1])
+                                          : x(clips[1]) + edge(clips[1]) - x(clips[0]);
+        require(std::abs(seam) < 1, "title clips left a gap or overlapped");
+    };
+    s.show(quick());
+    require(!back(Phase::Start), "root gesture must stay with Android");
+    Page detail{{"page", "account", "账户", "0", "", "", "", "push", "", {"1", "0"}},
+                {{"line", "open", "账户明细", "人民币", "余额 0.00", "Card", "normal", "tap", "group"}}};
+    s.show(detail);
+    const auto original = s.node("open").bounds;
+    for (const bool right : {false, true}) {
+        require(back(Phase::Start, 0, right) && back(Phase::Progress, .57), "missing Android preview");
+        s.advance();
+        s.validateComposition();
+        const auto transition = root->transitionCoordinator();
+        const auto context = transition ? transition->context() : nullptr;
+        require(context && context->isInteractive() && context->operation() == TransitionOperation::Pop &&
+                    context->percentComplete() == .57 && ledger.nodes().empty() && !ledger.reconcile(),
+                "the real UiUi pop must follow, pause, and hide transient hit targets");
+        const auto from = context->viewForKey(TransitionKey::From);
+        const auto to = context->viewForKey(TransitionKey::To);
+        const auto origin = from->convertDrawnPointToView({0, 0}, s.window);
+        const auto parent = to->convertDrawnPointToView({0, 0}, s.window);
+        require(origin && parent && (right ? -origin->x : origin->x) > 200 &&
+                    std::abs(origin->x) < 260 && origin->x * parent->x < 0,
+                "drag from either edge must reveal a parallax parent on that side");
+        checkTitleMotion();
+        require(back(Phase::Progress, .22), "reversing drag was ignored");
+        s.advance();
+        const auto reversed = from->convertDrawnPointToView({0, 0}, s.window);
+        require(reversed && std::abs(reversed->x) < 100, "drag cannot be scrubbed backwards");
+        require(back(Phase::Cancel), "failed to cancel Android preview");
+        s.advance(4);
+        checkTitleMotion();
+        s.advance(90);
+        s.validateComposition();
+        require(s.events.empty() && s.node("open").bounds == original && !ledger.hasPredictiveBack(),
+                "cancel must restore the same content and issue no pop");
+        s.checkButtonIcon("back");
+    }
+
+    const auto slot = s.node("back").bounds;
+    const ipr::Point center{slot.origin.x + slot.size.width / 2, slot.origin.y + slot.size.height / 2};
+    s.sample(PointerPhase::Began, center);
+    s.advance(25);
+    s.sample(PointerPhase::Ended, center);
+    s.advance(96);
+    require(!back(Phase::Start) && !back(Phase::Cancel) && back(Phase::Commit),
+            "a history menu must own Back without an underlying page preview");
+    s.advance(96);
+    require(s.events.size() == 1 && s.events[0].value == "predictiveMenu" &&
+                s.node("open").bounds == original,
+            "hardware Back through the history menu popped an extra page");
+    s.events.clear();
+    s.checkButtonIcon("back");
+
+    // The OS can claim the edge after UiUi has already seen a short pan.
+    s.sample(PointerPhase::Began, {2, 450});
+    s.sample(PointerPhase::Moved, {56, 451});
+    s.sample(PointerPhase::Moved, {120, 451});
+    s.sample(PointerPhase::Cancelled, {120, 451});
+    require(back(Phase::Start, .22) && back(Phase::Cancel) && back(Phase::Start, .32, true),
+            "cancelled local pan or quick reentry blocked the system");
+    require(back(Phase::Commit) && !back(Phase::Commit) && s.events.empty(),
+            "Android pop must commit only at the end of the spring");
+    s.advance(4);
+    checkTitleMotion();
+    s.advance(100);
+    completed();
+    s.show(quick());
+
+    Page editor{{"page", "details", "明细", "0", "", "", "", "modal", "", {"1", "0"}},
+                {{"line", "filter", "筛选", "", "", "", "", "tap"}}};
+    s.show(editor);
+    const auto sheet = root->presentedViewController();
+    require(sheet && back(Phase::Start) && back(Phase::Progress, .5), "missing sheet drag");
+    s.advance();
+    const auto y = sheet->view()->convertDrawnPointToView({0, 0}, s.window);
+    require(y && y->y > 170 && y->y < 770, "sheet dismissal skipped intermediate positions");
+    back(Phase::Cancel);
+    s.advance(96);
+    require(s.events.empty() && root->presentedViewController() == sheet &&
+                s.node("filter").bounds.size.height > 0,
+            "cancel lost the original sheet");
+    auto picker = editor;
+    picker.header.key = "details/overlay";
+    picker.header.title = "币种";
+    picker.header.extras[1] = "1";
+    picker.rows = {{"line", "CNY", "人民币", "CNY", "", "", "", "tap,plain"}};
+    s.show(picker);
+    require(back(Phase::Start, .4) && back(Phase::Commit), "nested picker pop refused");
+    s.advance(100);
+    completed();
+    s.show(editor);
+    require(root->presentedViewController() == sheet && back(Phase::Start, .4) && back(Phase::Commit),
+            "sheet should remain reachable after a nested pop");
+    s.advance(100);
+    completed();
+    require(!root->presentedViewController(), "committed sheet left a translucent layer");
+    s.show(quick());
+    for (auto flags : {"modal,guard", "modal,saving"}) {
+        editor.header.flags = flags;
+        s.show(editor);
+        require(!back(Phase::Start) && !back(Phase::Commit), "Android skipped the editor guard");
+    }
+    s.show(quick());
+    detail.reduceMotion = true;
+    s.show(detail);
+    require(!back(Phase::Start) && !back(Phase::Commit), "reduced motion started a preview");
+    detail.reduceMotion = false;
+    s.show(detail);
+    require(back(Phase::Start, .5), "missing preview before replacement");
+    s.show(quick());
+    require(s.events.empty() && !ledger.hasPredictiveBack() && s.node("amount").bounds.size.width > 0,
+            "model change during preview must cancel and take precedence");
+
+    // Route strings and titles can match across two different destinations.
+    // The Android surface identity in header.detail distinguishes them while
+    // the committed spring is still running.
+    detail.header.detail = "101";
+    s.show(detail);
+    require(back(Phase::Start, .3) && back(Phase::Commit), "missing preview before replacement commit");
+    auto replacement = detail;
+    replacement.header.detail = "102";
+    replacement.rows.front().key = "different";
+    s.show(replacement);
+    require(!ledger.hasPredictiveBack() && s.events.size() == 1 && s.events[0].value == "predictiveMenu" &&
+                s.node("different").bounds.size.width > 0,
+            "settling an old back discarded or popped a same-route replacement");
+    s.events.clear();
+    require(back(Phase::Start, 1) && back(Phase::Commit), "fully scrubbed pop failed to settle");
+    s.advance(96);
+    completed();
+    s.show(quick());
+
+    Scene restored;
+    detail.header.extras[0] = "2";
+    restored.show(detail);
+    require(!restored.ledger.predictiveBack(Phase::Start), "recreated stack previewed an empty parent");
+}
+
 void stackedPages(Scene &s) {
     Page detail{{"page", "account", "账户", "0", "", "", "", "push", "", {"1", "0"}},
                 {{"line", "open", "账户明细", "人民币", "余额 0.00", "Card", "normal", "tap", "group"}}};
@@ -825,6 +1006,141 @@ void stackedPages(Scene &s) {
     restored.advance(60);
     checkSheetHeader(restored, "type", "0");
     restored.tap("back");
+}
+
+void recordTools() {
+    using MenuView = detail::contextMenu::ContextMenuView;
+    Scene s;
+    Page book{{"page", "book", "记录", "2", "", "", "", "root", "", {"0", "0"}},
+              {{"top", "more", "更多操作", "", "", "More", "", "tap"},
+               {"top", "search", "搜索流水", "", "", "Search", "", "tap"},
+               {"period", "month", "2026年12月", "", "", "", "", "tap", "", {"上月", "本月", "下月"}},
+               {"segment", "type", "", "0", "", "", "", "tap", "", {"全部", "支出", "收入", "转账", "退款"}},
+               {"line", "row", "午餐", "15.00", "", "Food", "", "tap"}}};
+    Page commands{{"page", "book/overlay", "更多操作", "2", "", "", "", "root,commands", "", {"0", "1", "more"}},
+                  {{"line", "filter", "筛选流水", "", "", "Filter", "", "tap,command,plain"},
+                   {"line", "sort", "排序方式", "", "最新在前", "Sort", "", "tap,command,plain,divider,submenu"},
+                   {"line", "new", "最新在前", "✓", "", "", "", "tap,command,plain,option,selected"},
+                   {"line", "old", "最早在前", "", "", "", "", "tap,command,plain,option"},
+                   {"line", "group", "按日期分组", "✓", "", "Bars", "", "tap,command,plain,selected"},
+                   {"line", "all", "查看全部日期", "", "", "Calendar", "", "tap,command,plain,divider"},
+                   {"line", "hide", "隐藏金额", "", "", "Hide", "", "tap,command,plain"}}};
+    const auto currentMenu = [&]() -> std::shared_ptr<MenuView> {
+        for (const auto &v : s.window->subviews())
+            if (auto menu = std::dynamic_pointer_cast<MenuView>(v))
+                return menu;
+        return {};
+    };
+    const auto activate = [&](std::string key) {
+        const auto rect = s.node(key, key == "back" ? "" : "command").bounds;
+        const ipr::Point center{rect.origin.x + rect.size.width / 2, rect.origin.y + rect.size.height / 2};
+        s.events.clear();
+        s.sample(PointerPhase::Began, center);
+        s.sample(PointerPhase::Ended, center);
+    };
+    s.show(book);
+    s.checkButtonIcon("more");
+    s.checkButtonIcon("search");
+    const auto source = s.node("more").bounds;
+    const auto search = s.node("search").bounds;
+    require(source.size.width >= 44 && search.origin.x + search.size.width <= source.origin.x,
+            "more and search overlap");
+    const int baseline = visibleGlass(s.window);
+    s.tap("month", "0", true);
+    s.tap("type", "2");
+    s.tap("more");
+    s.events.clear();
+    s.ledger.update(commands);
+    s.advance(6);
+    const auto menu = currentMenu();
+    require(menu && menu->morphGlassView() && menu->presentationProgress() > 0 &&
+                menu->presentationProgress() < 1, "records did not grow out of a live UiUi glass menu");
+    require(s.ledger.nodes().empty(), "moving menu exposed stale actions");
+    s.validateComposition();
+    s.advance(144);
+    require(menu->isPresented() && s.events.empty(), "opening menu issued a spurious action");
+    for (const auto &r : commands.rows)
+        if (!r.has("option"))
+            require(s.node(r.key, "command").bounds.size.height >= 43.9, "command touch area too small");
+    require(s.node("sort", "command").bounds.size.height > s.node("hide", "command").bounds.size.height,
+            "command subtitle was not measured");
+    require(!s.ledger.activateCommand("old"), "a hidden sort option accepted a stale accessibility click");
+    activate("sort");
+    s.advance(86);
+    require(s.events.empty() && menu->submenuDepth() == 1 &&
+                s.node("back", "submenu").bounds.size.width > 0 &&
+                s.node("old", "command").bounds.size.height >= 43.9,
+            "sort did not open an accessible native submenu");
+    require(s.ledger.predictiveBack(GlassLedger::BackPhase::Commit), "back missed the sort submenu");
+    s.advance(86);
+    require(s.events.size() == 1 && s.events.front().value == "predictiveMenu" &&
+                menu->submenuDepth() == 0 && !menu->isDismissing(), "back closed the whole menu");
+    s.events.clear();
+    require(s.ledger.activateCommand("sort"), "accessibility activation missed the submenu");
+    s.advance(86);
+    require(!s.ledger.activateCommand("hide"), "a hidden root command was activated");
+    activate("old");
+    require(s.events.empty() && menu->isDismissing(), "command fired before the glass returned");
+    s.advance(156);
+    require(!currentMenu() && s.events.size() == 1 && s.events[0].key == "old",
+            "records menu dispatched the wrong command");
+    s.show(book);
+    require(visibleGlass(s.window) == baseline, "record menu left a duplicate glass layer");
+    s.tap("search");
+    s.tap("more");
+    s.show(commands);
+    activate("back");
+    s.advance(156);
+    require(!currentMenu() && s.events.size() == 1 && s.events[0].key == "back",
+            "outside tap must only dismiss the menu");
+    s.show(book);
+    s.events.clear();
+    s.ledger.update(commands);
+    s.advance(5);
+    s.show(book);
+    s.advance(90);
+    require(!currentMenu() && s.events.empty() && visibleGlass(s.window) == baseline,
+            "system back during menu animation left glass or emitted a late action");
+    s.tap("more");
+    commands.reduceMotion = true;
+    s.ledger.update(commands);
+    s.advance(3);
+    require(currentMenu() && currentMenu()->isPresented(), "reduced motion did not skip the menu morph");
+    require(s.node("new", "command").bounds.size.height >= 43.9, "reduced motion hid the sort options");
+    s.show(book);
+    s.tap("row");
+    commands.highContrast = true;
+    s.show(commands);
+    require(!currentMenu() && s.node("new").bounds.size.height >= 44,
+            "high contrast did not preserve inline sort choices");
+    s.tap("old");
+    s.show(book);
+    s.scene->setBounds({0, 0, 320, 520});
+    s.window->setFrame(s.scene->layer()->bounds());
+    s.scene->setSafeAreaInsets({24, 0, 36, 0});
+    book.scale = commands.scale = 1.8;
+    commands.highContrast = commands.reduceMotion = false;
+    s.show(book);
+    const auto previous = s.node("month", "0").bounds;
+    const auto next = s.node("month", "2").bounds;
+    require(previous.size.width >= 44 && previous.origin.x + previous.size.width <= next.origin.x &&
+                next.origin.x + next.size.width <= s.node("month", "1").bounds.origin.x,
+            "large text caused month buttons to overlap");
+    s.tap("more");
+    s.show(commands);
+    require(currentMenu() != nullptr, "narrow window lost the glass menu");
+    if (s.ledger.activateCommand("sort"))
+        s.advance(96);
+    for (const auto &id : {"new", "old"}) {
+        const auto r = s.node(id, "command").bounds;
+        require(r.origin.y >= 24 && r.origin.y + r.size.height <= 484.1 && r.size.height >= 43.9,
+                "large-text sort option outside the safe area");
+    }
+    activate("old");
+    s.advance(156);
+    require(!currentMenu() && s.events.size() == 1 && s.events[0].key == "old",
+            "large-text sort action unreachable");
+    s.show(book);
 }
 
 void periods(Scene &s) {
@@ -1121,6 +1437,8 @@ int main() {
     try {
         pathPrecision();
         navigationChecks();
+        predictiveBack();
+        recordTools();
         confirmationAlerts();
         quickTile();
         categoryPalette();

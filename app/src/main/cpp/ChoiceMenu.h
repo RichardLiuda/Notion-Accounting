@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CategoryPalette.h"
+#include "RecordMenu.h"
 
 namespace ledger::rows {
 
@@ -10,7 +11,15 @@ namespace ledger::rows {
 class ChoiceMenu final {
   public:
     static std::unique_ptr<ChoiceMenu> present(const ViewPtr &parent, Rect source, const Style &style,
-                                               const Page &page) {
+                                               const Page &page, const std::shared_ptr<NavigationBar> &bar) {
+        if (page.header.has("commands")) {
+            auto menu = std::make_unique<ChoiceMenu>();
+            menu->records_ = RecordMenu::present(bar, source, style, page);
+            if (!menu->records_)
+                return {};
+            menu->header_ = page.header;
+            return menu;
+        }
         if (page.header.has("category")) {
             auto menu = std::make_unique<ChoiceMenu>();
             menu->palette_ = CategoryPalette::present(parent, source, style, page, menu->targets_);
@@ -92,12 +101,30 @@ class ChoiceMenu final {
             host_->removeFromSuperview();
     }
 
-    bool matches(const Row &header) const { return !closing_ && header_ == header; }
-    bool moving() const { return palette_ ? palette_->moving() : motion_.isRunning(); }
+    bool matches(const Row &header) const {
+        return !closing_ && header_ == header && (!records_ || records_->mounted());
+    }
+    bool moving() const {
+        if (records_)
+            return records_->moving();
+        return palette_ ? palette_->moving() : motion_.isRunning();
+    }
+
+    bool scroll(bool forward) { return records_ && !closing_ && records_->scroll(forward); }
+
+    bool popSubmenu() { return records_ && !closing_ && records_->popSubmenu(); }
+
+    bool activate(const std::string &key) {
+        return records_ && !closing_ && records_->activate(key);
+    }
 
     bool close(bool animated, const Page *destination = nullptr) {
         if (!closing_) {
             closing_ = true;
+            if (records_) {
+                records_->close(animated);
+                return moving();
+            }
             if (palette_) {
                 palette_->close(animated, destination);
                 return moving();
@@ -113,6 +140,8 @@ class ChoiceMenu final {
     }
 
     std::vector<Node> nodes() const {
+        if (records_)
+            return records_->nodes();
         std::vector<Node> result;
         if (!closing_ && !moving())
             for (const auto &target : targets_)
@@ -141,6 +170,7 @@ class ChoiceMenu final {
     ipr::Point source_{}, destination_{};
     ViewPtr host_, panel_;
     std::shared_ptr<CategoryPalette> palette_;
+    std::unique_ptr<RecordMenu> records_;
     std::shared_ptr<Control> shade_;
     std::vector<Target> targets_;
     ViewAnimation motion_;

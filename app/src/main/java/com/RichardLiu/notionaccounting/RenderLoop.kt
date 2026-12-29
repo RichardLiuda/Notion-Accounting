@@ -98,6 +98,9 @@ internal class RenderLoop(
         dirty = false
         latest = 0.0
         if (closed) return
+        // A surface can disappear without first losing focus. Drop any uncommitted gesture
+        // before native detachment so a late completion cannot become a second navigation.
+        scene.invalidateBack()
         // SurfaceHolder requires us to finish using the window before the callback returns.
         // Any queued draws will now skip this surface.
         val stopped = CountDownLatch(1)

@@ -4,6 +4,9 @@ import accounting.model.*
 import accounting.ui.categorySymbol
 import accounting.ui.choices
 import accounting.ui.options
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import java.lang.ref.WeakReference
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.number
@@ -34,8 +37,65 @@ internal fun <T : Any> GlassPage.rememberBookValue(
     return result
 }
 
+// Like the scroll position, these preferences belong to this book's records tab.
+// Clearing the search or moving to a different month only resets pagination.
+private class RecordDisplay {
+    var oldestFirst by mutableStateOf(false)
+    var grouped by mutableStateOf(true)
+}
+
+private val recordTypes = listOf("全部") + Direction.entries.map { it.label }
+
+private fun GlassPage.recordTools(display: RecordDisplay) {
+    more {
+        val filter = s.search
+        val month = s.month
+        fun order(oldestFirst: Boolean) =
+            MenuCommand(
+                if (oldestFirst) "最早在前" else "最新在前",
+                "",
+                selected = display.oldestFirst == oldestFirst,
+            ) {
+                if (display.oldestFirst != oldestFirst) {
+                    display.oldestFirst = oldestFirst
+                    state.clear()
+                }
+            }
+        listOf(
+            MenuCommand("筛选流水", "Filter") { s.host.open("filter", "筛选流水", true) },
+            MenuCommand(
+                "排序方式",
+                "Sort",
+                if (display.oldestFirst) "最早在前" else "最新在前",
+                divider = true,
+                options = listOf(order(false), order(true)),
+            ),
+            MenuCommand("按日期分组", "Bars", selected = display.grouped) {
+                display.grouped = !display.grouped
+            },
+            MenuCommand(
+                if (filter.allTime) "只看所选月份" else "查看全部日期",
+                "Calendar",
+                if (filter.allTime) "${month.year}年${month.month.number}月" else "",
+                divider = true,
+            ) {
+                s.search = s.search.copy(allTime = !filter.allTime)
+                state.clear()
+            },
+            MenuCommand(
+                if (s.mask) "显示金额" else "隐藏金额",
+                if (s.mask) "Eye" else "Hide",
+            ) {
+                s.toggleMask()
+            },
+        )
+    }
+    top("搜索流水", "Search") { s.host.open("search", "搜索流水", true) }
+}
+
 internal fun GlassPage.ledgerScreen() {
     val b = s.current
+    val display = remember("recordDisplay") { RecordDisplay() }
     val month = s.month
     val filter = s.search
     val day = s.day
@@ -53,8 +113,7 @@ internal fun GlassPage.ledgerScreen() {
             state.clear()
         }
     }
-    top("搜索流水", "Search") { s.host.open("search", "搜索流水", true) }
-    top("筛选流水", "Filter") { s.host.open("filter", "筛选流水", true) }
+    recordTools(display)
     val label =
         when {
             filter.active -> "筛选结余"
@@ -64,7 +123,16 @@ internal fun GlassPage.ledgerScreen() {
     val date = if (filter.allTime) "全部日期" else "${month.year}年${month.month.number}月"
     period(date, listOf("上月", "本月", "下月")) { shiftPeriod(it - 1) }
     summary(b.totals(rows), label)
-    if (filter.active) {
+    if (b.entries.isNotEmpty() || filter.type.isNotEmpty()) {
+        segment(recordTypes, recordTypes.indexOf(filter.type).coerceAtLeast(0)) { index ->
+            val type = if (index == 0) "" else recordTypes[index]
+            if (type != filter.type) {
+                s.search = filter.copy(type = type)
+                state.clear()
+            }
+        }
+    }
+    if (filter.copy(type = "").active) {
         line("已筛选 · ${rows.size} 笔", "清除", filter.text, "Filter", "blue", plain = true) {
             s.search = Search()
             state.clear()
@@ -148,7 +216,15 @@ internal fun GlassPage.ledgerScreen() {
                     }
             }
         }
-    } else transactionList(rows, "book:$month:${filter.hashCode()}")
+    } else {
+        // Book.entries is already newest-first. Reverse the entire result before slicing
+        // it, including same-day ties, without copying or re-sorting a long ledger.
+        transactionList(
+            if (display.oldestFirst) rows.asReversed() else rows,
+            "book:$month:${filter.hashCode()}",
+            display.grouped,
+        )
+    }
     if (!s.demo && s.connection != null) {
         val unsent = if (s.busy) 0 else b.unsent
         hint(
@@ -161,14 +237,18 @@ internal fun GlassPage.ledgerScreen() {
     }
 }
 
-internal fun GlassPage.transactionList(rows: List<Entry>, key: String = "entries") {
+internal fun GlassPage.transactionList(
+    rows: List<Entry>,
+    key: String = "entries",
+    grouped: Boolean = true,
+) {
     val b = s.current
     val today = s.day
     val yesterday = today.shift(-1)
     paged(rows, key) { page ->
-        page
-            .groupBy { it.date }
-            .forEach { (date, dayRows) ->
+        val sections = if (grouped) page.groupBy { it.date } else mapOf(null to page)
+        sections.forEach { (date, dayRows) ->
+            if (date != null) {
                 val weekday =
                     when (date) {
                         today -> "今天"
@@ -177,46 +257,47 @@ internal fun GlassPage.transactionList(rows: List<Entry>, key: String = "entries
                     }
                 val year = if (date.year == today.year) "" else "${date.year}年"
                 section("$weekday  $year${date.chineseDay()}")
-                group {
-                    for (entry in dayRows) {
-                        val from = b.account(entry.account)
-                        val to = entry.destination?.let(b::account)
-                        val tone =
-                            when {
-                                entry.pending -> "orange"
-                                entry.transfer -> "blue"
-                                entry.incoming -> "green"
-                                else -> "normal"
-                            }
-                        val sign =
-                            when {
-                                entry.pending -> ""
-                                entry.incoming -> "+"
-                                else -> "−"
-                            }
-                        val refund = entry.direction == Direction.REFUND
-                        val name = if (refund) "退款 · ${entry.category}" else entry.category
-                        val detail = buildList {
-                            if (entry.pending) add("待到账")
-                            else if (b.reported(entry) == null) add("待折算")
-                            if (to != null) {
-                                add("${from.name} → ${to.name}")
-                                add(s.display(entry.received, to.currency, "+"))
-                            } else add(from.name)
-                            if (entry.note.isNotBlank()) add(entry.note)
+            }
+            group {
+                for (entry in dayRows) {
+                    val from = b.account(entry.account)
+                    val to = entry.destination?.let(b::account)
+                    val tone =
+                        when {
+                            entry.pending -> "orange"
+                            entry.transfer -> "blue"
+                            entry.incoming -> "green"
+                            else -> "normal"
                         }
-                        line(
-                            name,
-                            s.display(entry.minor, from.currency, sign),
-                            detail.joinToString(" · "),
-                            if (refund) "Return" else categorySymbol(entry.category).name,
-                            tone,
-                        ) {
-                            s.host.open("entry/${entry.id}", "流水详情", false)
+                    val sign =
+                        when {
+                            entry.pending -> ""
+                            entry.incoming -> "+"
+                            else -> "−"
                         }
+                    val refund = entry.direction == Direction.REFUND
+                    val name = if (refund) "退款 · ${entry.category}" else entry.category
+                    val detail = buildList {
+                        if (!grouped) add(entry.date.toString())
+                        if (entry.pending) add("待到账") else if (b.reported(entry) == null) add("待折算")
+                        if (to != null) {
+                            add("${from.name} → ${to.name}")
+                            add(s.display(entry.received, to.currency, "+"))
+                        } else add(from.name)
+                        if (entry.note.isNotBlank()) add(entry.note)
+                    }
+                    line(
+                        name,
+                        s.display(entry.minor, from.currency, sign),
+                        detail.joinToString(" · "),
+                        if (refund) "Return" else categorySymbol(entry.category).name,
+                        tone,
+                    ) {
+                        s.host.open("entry/${entry.id}", "流水详情", false)
                     }
                 }
             }
+        }
     }
 }
 
