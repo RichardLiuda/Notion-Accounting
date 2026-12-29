@@ -1,7 +1,9 @@
 #include "GlassLedger.h"
+#include "GlassPipelines.h"
 #include "SceneMetrics.h"
 #include "Platform/Android/Internal/AndroidGraphicsBridge.h"
 #include "UiUiAndroidHost.h"
+#include "Vulkan/LayerRenderer.h"
 #include <algorithm>
 #include <android/native_window_jni.h>
 #include <array>
@@ -273,12 +275,34 @@ JNIEXPORT jlong JNICALL BRIDGE(create)(JNIEnv *env, jobject owner, jobject view)
     }
 }
 
+// The device already exists here, but no surface or pipelines have been prepared yet.
+JNIEXPORT jboolean JNICALL BRIDGE(restorePipelines)(JNIEnv *env, jobject, jlong handle, jbyteArray bytes) {
+    auto *session = reinterpret_cast<Session *>(handle);
+    try {
+        return session && pipelines::restore(*session->host->device(), env, bytes);
+    } catch (...) {
+        return false;
+    }
+}
+
+JNIEXPORT jbyteArray JNICALL BRIDGE(snapshotPipelines)(JNIEnv *env, jobject, jlong handle) {
+    auto *session = reinterpret_cast<Session *>(handle);
+    try {
+        return session ? pipelines::snapshot(*session->host->device(), env) : nullptr;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 JNIEXPORT void JNICALL BRIDGE(destroy)(JNIEnv *, jobject, jlong handle) {
     delete reinterpret_cast<Session *>(handle);
 }
 
 JNIEXPORT void JNICALL BRIDGE(trim)(JNIEnv *env, jobject, jlong handle) {
-    run(env, handle, [](Session &s) { s.host->trimMemory(); });
+    run(env, handle, [](Session &s) {
+        s.ledger->trimMemory();
+        s.host->trimMemory();
+    });
 }
 
 JNIEXPORT void JNICALL BRIDGE(update)(JNIEnv *env, jobject, jlong handle, jobjectArray rows, jboolean dark,
@@ -397,15 +421,38 @@ JNIEXPORT jboolean JNICALL BRIDGE(tick)(JNIEnv *env, jobject, jlong handle, jdou
         SceneMetrics::Scope capture(&stats);
         const auto start = SceneMetrics::Clock::now();
         const bool pending = s.ledger->reconcile();
+        const auto *renderer = s.host->renderer();
+        const auto submitted = renderer->submittedFrameCount();
         const auto hostStart = SceneMetrics::Clock::now();
         more = s.host->tick(time) || pending;
         const auto hostUs = SceneMetrics::elapsed(hostStart);
         const auto reconcileUs = std::chrono::duration_cast<std::chrono::microseconds>(hostStart - start).count();
         // One reusable primitive array per Android window. See GlassTrace.nativeFrame.
-        const jlong values[] = {reconcileUs, hostUs, s.ledger->hasPendingPage(), pending,
-                                stats.layoutUs, stats.planUs, stats.layouts, stats.measured,
-                                stats.reused, stats.mounts, stats.unmounts, stats.cachedGroups, stats.backdrop,
-                                stats.bindUs, stats.mountUs, stats.unmountUs};
+        jlong values[29] = {reconcileUs, hostUs, s.ledger->hasPendingPage(), pending,
+                            stats.layoutUs, stats.planUs, stats.layouts, stats.measured,
+                            stats.reused, stats.mounts, stats.unmounts, stats.cachedGroups, stats.backdrop,
+                            stats.bindUs, stats.mountUs, stats.unmountUs};
+        // UiUi can tick just to advance a transition or poll a fence. Never
+        // attribute the previous Vulkan frame's timings to a no-draw tick.
+        if (renderer->submittedFrameCount() != submitted) {
+            const auto us = [](double ms) { return static_cast<jlong>(std::lround(ms * 1000)); };
+            values[16] = static_cast<jlong>(renderer->submittedFrameCount());
+            values[17] = us(renderer->lastAcquireMS());
+            values[18] = us(renderer->lastSubmitMS());
+            values[19] = us(renderer->lastPresentMS());
+            if (renderer->recordsFrameMetrics()) {
+                const auto &frame = renderer->frameMetrics();
+                values[20] = static_cast<jlong>(frame.sequence);
+                values[21] = us(frame.analysisMS);
+                values[22] = us(frame.resourcesMS);
+                values[23] = us(frame.atlasMS);
+                values[24] = us(frame.composeMS);
+                values[25] = us(frame.finalEncodeMS);
+                values[26] = static_cast<jlong>(frame.atlasRasterAttempts);
+                values[27] = static_cast<jlong>(frame.atlasRasterPixels);
+                values[28] = static_cast<jlong>(frame.poolAllocations);
+            }
+        }
         if (env->GetArrayLength(metrics) == static_cast<jsize>(std::size(values)))
             env->SetLongArrayRegion(metrics, 0, std::size(values), values);
     });

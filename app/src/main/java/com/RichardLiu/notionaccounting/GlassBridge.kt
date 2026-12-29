@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.*
 import android.view.accessibility.AccessibilityManager
 import android.widget.FrameLayout
@@ -14,6 +15,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshots.SnapshotStateObserver
 import androidx.core.view.*
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import me.ktiays.uiui.UiUiHostView
 
@@ -40,6 +42,8 @@ internal class GlassBridge(
     val trace = GlassTrace()
     private val loop = RenderLoop(this, ::redraw)
     private val wakePosted = AtomicBoolean()
+    // Render looper only. Save once when the first animation is idle.
+    private var pendingCache: File? = null
 
     private fun redraw() {
         if (!closed) host.scheduleFrame()
@@ -168,7 +172,18 @@ internal class GlassBridge(
             onSurfaceFailure()
             return
         }
-        loop.start { create(host) }
+        loop.start {
+            val handle = create(host)
+            if (handle != 0L) {
+                val start = System.nanoTime()
+                val file = File(activity.codeCacheDir, "uiui-vulkan-v1.bin")
+                val seed = GlassPipelineCache.read(file)
+                val loaded = seed != null && restorePipelines(handle, seed)
+                if (!loaded) pendingCache = file
+                Log.i(GlassTrace.TAG, "stage=pipelines loaded=$loaded durationUs=${(System.nanoTime() - start) / 1000}")
+            }
+            handle
+        }
         started = true
         activity.onBackPressedDispatcher.addCallback(activity, back)
         ViewCompat.setAccessibilityDelegate(host, accessibility)
@@ -478,6 +493,12 @@ internal class GlassBridge(
             ongoing,
         )
         if (updateNodes) lastRead = frameTimeSeconds
+        if (!ongoing && !closed) {
+            pendingCache?.let { file ->
+                pendingCache = null
+                snapshotPipelines(nativeHandle)?.let { GlassPipelineCache.save(file, it) }
+            }
+        }
         if (geometry != null || targets != null)
             main.post {
                 if (closed || page?.surfaceId != surfaceId) return@post
@@ -537,6 +558,10 @@ internal class GlassBridge(
     }
 
     private external fun create(view: UiUiHostView): Long
+
+    private external fun restorePipelines(handle: Long, seed: ByteArray): Boolean
+
+    private external fun snapshotPipelines(handle: Long): ByteArray?
 
     private external fun destroy(handle: Long)
 

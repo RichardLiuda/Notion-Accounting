@@ -745,6 +745,61 @@ void longList(Scene &s) {
     s.tap("private");
 }
 
+void retainedTabs() {
+    Scene s;
+    Page book{{"page", "book", "记录", "2", "", "", "", "root", "", {"0", "0", "", "1/false"}},
+              {{"line", "old", "午餐", "", "", "", "", "tap"}}};
+    Page report{{"page", "report", "统计", "1", "", "", "", "root", "", {"0", "0", "", "1/false"}},
+                {{"line", "chart", "本月", "", "", "", "", "tap"}}};
+    auto block = [&](const std::string &key) {
+        const auto bounds = s.node(key).bounds;
+        auto hit = s.window->hitTest({bounds.origin.x + bounds.size.width / 2,
+                                      bounds.origin.y + bounds.size.height / 2});
+        while (hit && !std::dynamic_pointer_cast<ScrollView>(hit->superview()))
+            hit = hit->superview();
+        require(bool(hit), "missing active tab content for " + key);
+        return hit;
+    };
+    s.show(book);
+    const auto first = block("old");
+    s.show(report);
+    require(first->isHidden() && first->superview(), "inactive tab did not retain its mounted block");
+    for (auto &n : s.ledger.nodes())
+        require(n.key != "old", "inactive tab exposed an accessibility target");
+    s.tap("chart");
+    s.show(book);
+    require(first == block("old") && !first->isHidden(), "unchanged tab was recreated");
+    s.tap("old");
+    s.show(report);
+    book.rows.front().key = "new";
+    book.rows.front().title = "晚餐";
+    s.show(book);
+    require(!first->superview(), "a changed transaction kept its old view");
+    s.tap("new");
+    const auto updated = block("new");
+    s.show(report);
+    s.ledger.trimMemory();
+    require(!updated->superview(), "inactive content survived memory pressure");
+    s.tap("chart");
+    s.show(book);
+    const auto restored = block("new");
+    s.show(report);
+    report.header.extras[3] = "1/true";
+    s.show(report);
+    require(!restored->superview(), "masking did not discard another tab's unmasked data");
+
+    book.header.extras[3] = report.header.extras[3];
+    book.rows.front().flags = "tap,secure";
+    s.show(book);
+    const auto secure = block("new");
+    s.show(report);
+    require(!secure->superview(), "secure content was retained");
+    const auto other = block("chart");
+    book.header.extras[3] = "2/true";
+    s.show(book);
+    require(!other->superview(), "a book switch left old mounted content");
+}
+
 void scrollWindow() {
     Scene s;
     Page list{{"page", "book", "记录", "2", "", "", "", "root", "", {"0", "0"}}, {}};
@@ -845,6 +900,7 @@ int main() {
         periods(s);
         longList(s);
         compactCalendar(s);
+        retainedTabs();
         scrollWindow();
         std::cout << "UiUi and IPR scene passed: quick capture, keyboard, navigation, modal, picker, "
                      "history, report, scroll, calendar and chart\n";

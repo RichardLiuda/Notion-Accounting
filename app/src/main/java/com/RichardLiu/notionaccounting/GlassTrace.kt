@@ -209,13 +209,14 @@ internal class GlassTrace {
 
     // Everything below except feedback() runs on Notion.UiUi. Native indices correspond
     // to AndroidBridge.cpp::tick. Reuse the primitive buffer, including during long scrolls.
-    val nativeFrame = LongArray(16)
+    val nativeFrame = LongArray(29)
     private var active: Visit? = null
     private var tracing = false
     private var frames = 0
     private var slow = 0
     private var peak = 0L
     private var first = -1L
+    private var response = -1L
     private var lastSlow = 0L
     private var lastTick = 0L
     var sequenceInWindow = 0L
@@ -235,6 +236,7 @@ internal class GlassTrace {
             slow = 0
             peak = 0
             first = -1
+            response = -1
         }
         if (changed || us(queued, now) > visit.budgetUs || Log.isLoggable(TAG, Log.DEBUG)) {
             Log.i(
@@ -265,20 +267,22 @@ internal class GlassTrace {
         val m = nativeFrame
         val late = total > visit.budgetUs || gap > visit.budgetUs * 3 / 2
         val applied = tracing && first == -1L && m[2] == 0L
+        val responding = tracing && response == -1L && m[16] > 0L
         if (tracing) {
             frames++
             if (late) slow++
             peak = maxOf(peak, total)
             if (applied) first = us(visit.start, now)
+            if (responding) response = us(visit.start, now)
         }
         val verbose = Log.isLoggable(TAG, Log.VERBOSE)
         val warning = late && (verbose || now - lastSlow > 350_000_000L)
         if (warning) lastSlow = now
-        if (verbose || warning || applied || tracing && frames <= 3) {
+        if (verbose || warning || applied || responding || tracing && frames <= 3) {
             val level =
                 when {
                     warning -> Log.WARN
-                    applied || tracing && frames <= 3 -> Log.INFO
+                    applied || responding || tracing && frames <= 3 -> Log.INFO
                     else -> Log.VERBOSE
                 }
             Log.println(
@@ -291,11 +295,19 @@ internal class GlassTrace {
                     "measured=${m[7]} reused=${m[8]} mount=${m[9]} unmount=${m[10]} cachedGroups=${m[11]} " +
                     "backdrop=${m[12]} bindUs=${m[13]} mountUs=${m[14]} unmountUs=${m[15]} " +
                     "geometryUs=${us(ticked,geometry)} nodesUs=${us(geometry,now)} " +
-                    "nodes=$targets ongoing=$ongoing",
+                    "nodes=$targets ongoing=$ongoing responding=$responding " + renderStats(m),
             )
         }
         if (tracing && (!ongoing || now - visit.start > 2_000_000_000L))
             finish(if (ongoing) "windowLimit" else "idle", now)
+    }
+
+    private fun renderStats(m: LongArray): String {
+        if (m[16] == 0L) return "submitted=0"
+        val timing = "submitted=${m[16]} acquireUs=${m[17]} submitUs=${m[18]} presentUs=${m[19]}"
+        if (m[20] == 0L) return timing
+        return "$timing iprSeq=${m[20]} analysisUs=${m[21]} resourceUs=${m[22]} atlasUs=${m[23]} " +
+            "compositeUs=${m[24]} finalEncodeUs=${m[25]} rasters=${m[26]} rasterPixels=${m[27]} poolAlloc=${m[28]}"
     }
 
     fun finish(reason: String, now: Long = System.nanoTime()) {
@@ -305,7 +317,7 @@ internal class GlassTrace {
         Log.i(
             TAG,
             "${visit.prefix} stage=end reason=$reason frames=$frames slow=$slow " +
-                "peakUs=$peak firstUs=$first elapsedUs=${us(visit.start,now)}",
+                "peakUs=$peak firstUs=$first responseUs=$response elapsedUs=${us(visit.start,now)}",
         )
     }
 

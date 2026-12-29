@@ -1,5 +1,7 @@
 package com.RichardLiu.notionaccounting
 
+import accounting.model.Direction
+import accounting.model.importLegacy
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -164,6 +166,56 @@ class WindowFlowTest {
             checkRenderer(native)
             scenario.onActivity { assertEquals(!native, it.model.glassUnavailable) }
             if (native) noCaptureError()
+        }
+    }
+
+    @Test
+    fun revisitTabsAfterLargeImport() {
+        // WindowTestActivity owns a fresh, disposable database. Keep a full month of records
+        // in view, including the pending review banner, without opening the user's ledger.
+        val rounds =
+            InstrumentationRegistry.getArguments().getString("tabRounds")?.toIntOrNull()
+                ?.coerceIn(2, 8) ?: 2
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            val rows = syntheticReviewRows()
+            var native = false
+            scenario.onActivity { activity ->
+                native = activity.window.decorView.nativeSurface()
+                activity.model.session.save(close = false) { initial ->
+                    val pending = initial.edit(*rows.toTypedArray())
+                    pending.importLegacy(rows.take(1959), pending.activeAccounts.first(), Direction.EXPENSE)
+                }
+            }
+            waitFor("1959 entries and 10 outstanding reviews") {
+                var ready = false
+                scenario.onActivity { activity ->
+                    val session = activity.model.session
+                    ready = !session.saving && session.current.entries.size == 1959 &&
+                        session.current.legacy.size == 10
+                }
+                ready
+            }
+
+            fun visit(label: String, destination: String, index: Int) {
+                tap(label)
+                await(destination)
+                scenario.onActivity { assertEquals(index, it.model.tab) }
+                // Separate the animations for NAGlass. Timing varies across graphics drivers,
+                // so the test checks each destination, not a device-specific millisecond limit.
+                SystemClock.sleep(1100)
+            }
+            repeat(rounds) {
+                visit("统计", if (native) "期间明细" else "全部明细", 1)
+                visit("记录", "搜索流水", 2)
+                visit("设置", "液态玻璃", 3)
+                visit("添加", "记一笔支出", 0)
+            }
+            scenario.onActivity {
+                assertEquals(native, it.window.decorView.nativeSurface())
+                assertEquals(1959, it.model.session.current.entries.size)
+                assertEquals(10, it.model.session.current.legacy.size)
+            }
         }
     }
 

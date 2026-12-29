@@ -55,6 +55,7 @@ class GlassLedger {
     ~GlassLedger();
     std::shared_ptr<uiui::ViewController> root();
     void update(Page page);
+    void trimMemory();
     bool reconcile();
     bool hasPendingPage() const;
     std::vector<Node> nodes();

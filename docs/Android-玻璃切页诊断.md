@@ -1,10 +1,32 @@
 # 用 Android Studio 排查 UiUi 切页卡顿
 
-适用于 Android 2.2.4 的正式覆盖包。直接打开原来的账本即可，无需安装调试版或重配 Notion。日志只写入 Android Logcat。应用不生成日志文件，也不上传日志。
+适用于 Android 2.2.4 及以上版本。日志只写入 Android Logcat。应用不生成日志文件，也不上传日志。
+
+## 在 Android Studio 调试 2.2.5
+
+选择 **Notion Accounting Dev**，在 Logcat 输入以下条件。若应用已运行，可在 Android Studio 选择 **Attach Debugger to Android Process** 并选中 `com.RichardLiu.notionaccounting.dev`。正式版与 Dev 数据独立，Dev 会显示自己的本机账本。
+
+```text
+package:com.RichardLiu.notionaccounting.dev tag:NAGlass level:INFO
+```
+
+当 Studio 构建成功但在流式安装时断连，可从项目根目录指定设备安装 Dev。该命令保留 Dev 的应用数据，正式包不变。
+
+```sh
+adb devices -l
+export ANDROID_SERIAL='填写上一步列出的目标设备序列号'
+adb -s "$ANDROID_SERIAL" install --no-streaming -r -t app/build/outputs/apk/debug/app-debug.apk
+```
+
+运行 `adb server-status` 可检查当前占用 ADB 服务端口的程序。无须停止其他正在连接手机的服务。
+
+Debug 对 UiUi、IPR、Typeset 启用原生编译优化，应用自己的 JNI 和场景代码保留调试符号。设置 CMake 参数 `-DLEDGER_OPTIMIZE_DEBUG_RENDERER=OFF` 可对照未优化依赖的耗时。
+
+复现有数据的切换时，在 Android Studio 运行 [WindowFlowTest.revisitTabsAfterLargeImport](../app/src/androidTest/java/com/RichardLiu/notionaccounting/WindowFlowTest.kt)。它在独立临时数据库创建 1,959 笔当月支出和 10 笔待处理旧账，自动点按「统计 → 记录 → 设置 → 添加」。默认两轮，可在运行配置的 Instrumentation arguments 中设置 `tabRounds=4`。返回时测试会关闭临时账本。运行设备用例会重启 Dev 进程，请先保存草稿。
 
 ## 先看默认日志
 
-1. 手机连接 Android Studio，选择该手机，打开 **Logcat**。在「设置」中确认已开启「液态玻璃」。
+1. 手机连接 Android Studio，选择该手机，打开 **Logcat**。在「设置」中确认已开启「液态玻璃」。检查正式版时使用下方的包名。
 2. 使用下面的[日志查询语法](https://developer.android.com/studio/debug/logcat)。在「添加 → 统计 → 记录 → 设置 → 添加」先各停留一秒，再连续切几次，最后打开并关闭「详细记账」。
 
 ```text
@@ -43,7 +65,11 @@ adb shell "setprop log.tag.NAGlass ''"
 ```sh
 adb logcat -d --pid="$(adb shell pidof -s com.RichardLiu.notionaccounting | tr -d '\r')" -s NAGlass:V '*:S' | python3 tools/android-glass-report.py
 python3 tools/android-glass-report.py ~/Downloads/glass.log --top 10
+python3 tools/android-glass-report.py ~/Downloads/glass.log --routes
+python3 tools/android-glass-report.py ~/Downloads/glass.log --graphics --top 10
 ```
+
+`--routes` 按起止页面分组，列出有就绪时间的次数、日志中第一次出现的耗时、其余有效样本的中位数和最长耗时。首次样本不一定来自冷启动。2.2.5 的 `--graphics` 选取一次切换中日志里 `hostUs` 最大的已提交帧，各列来自同一帧。没有采集到的字段显示为 `-`。
 
 ## 怎么读
 
@@ -51,6 +77,10 @@ python3 tools/android-glass-report.py ~/Downloads/glass.log --top 10
 
 | 阶段 | 重点字段 | 排查方向 |
 | --- | --- | --- |
+| `pipelines` | `loaded`、`durationUs` | 在 `surface op=attach` 前加载编译好的 Vulkan 管线。首次安装、缓存清理、驱动或设备变化、校验失败时会重新生成。只在本机代码缓存目录存储驱动数据 |
+| `frame` | `responding`、`submitted`、`acquireUs`、`submitUs`、`presentUs` | 首次提交、获取图像、提交命令与请求呈现。未提交时 `submitted=0`，不会沿用上一帧耗时 |
+| `frame` | `iprSeq`、`analysisUs`、`resourceUs`、`atlasUs`、`compositeUs`、`finalEncodeUs` | 开启 IPR 逐帧记录后，按 `iprSeq` 对照同进程的 `IPR_ANDROID_FRAME seq`，依次排查场景分析、资源、图集、合成和命令编码。应用的 `seq` 和 IPR 的计数相互独立 |
+| `frame` | `rasters`、`rasterPixels`、`poolAlloc` | 图集栅格化尝试次数、像素总数和临时纹理池分配次数。若复访标签时仍很高，检查内容或样式是否变化 |
 | `renderer`、`surface` | `mode`、`fallback`、`op`、`durationUs` | 确认启用 UiUi、建立 Vulkan 或回退 Compose，以及窗口挂载、释放的代价 |
 | `touchUp`、`pointer`、`input` | `systemDelayMs`、`renderQueueUs`、`handleUs`、`mainQueueUs`、`targetTab` | 系统触摸分发、UiUi 等待渲染线程、事件回主线程。标签 0 到 3 对应添加、统计、记录、设置。`phase` 为 0 按下、2 松开、3 取消。`coalesced` 表示多次操作在重建页面前合并 |
 | `begin` | `from`、`page`、`fromLayer`、`layer`、`depth`、`event` | 查看起止页、导航层和关联输入。`inputUs` 估计松手至原生回调间隔，没有可匹配的触摸时从回调开始计时 |
@@ -61,7 +91,9 @@ python3 tools/android-glass-report.py ~/Downloads/glass.log --top 10
 | `frame` | `hostUs`、`layoutUs`、`planUs`、`measured`、`reused`、`cachedGroups` | UiUi 主循环、内容布局、列表测量、实际测量与复用行数、从标签缓存取回的分组数 |
 | `frame` | `mount`、`unmount`、`mountUs`、`unmountUs`、`backdrop` | 分组实际创建与移除次数和耗时。玻璃背景缓存 1 为启用，0 为实时，-1 表示本帧没有重算缓存策略 |
 | `frame`、`feedback` | `geometryUs`、`nodesUs`、`nodes`、`vsyncsWhileBusy`、`dirty`、`mainQueueUs` | 输入框定位、无障碍快照、渲染期间经过的刷新回调，以及回主线程等待时间。`nodes=-1` 表示本帧跳过快照 |
-| `end` | `reason`、`frames`、`slow`、`firstUs`、`peakUs` | 切页统计截至空闲、后续切页接替、窗口关闭或两秒采样上限。`firstUs=-1` 表示没有观测到该请求完成应用的帧 |
+| `end` | `reason`、`frames`、`slow`、`responseUs`、`firstUs`、`peakUs` | 切页统计截至空闲、后续切页接替、窗口关闭或两秒采样上限。`-1` 表示本次没有观测到对应事件 |
+
+2.2.5 的 `responseUs` 计到本次导航更新后第一次有新帧提交的原生 tick 结束。关闭面板时，收起动画已经开始，`firstUs` 可能还要等动画结束才能记录。两者都不等同于实际屏幕呈现时间。只有 `frame` 没有 `end` 时，脚本从 `responding=true`、`first=true` 取对应的 `elapsedUs`，仍标为 `partial`。
 
 `firstUs` 计到第一次已处理目标页面的原生 tick 结束。`hostUs` 包含更新、布局、渲染和可能的等待，`layoutUs` 与 `planUs` 有嵌套，不能把所有字段相加。`slow` 是应用侧的超预算样本数。单次切页包含的样本从应用原生快照后开始统计。要核对屏幕实际呈现间隔，可配合[帧采样工具](移动端验证.md#在-android-手机上复测)。
 

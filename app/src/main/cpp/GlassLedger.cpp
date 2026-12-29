@@ -155,6 +155,7 @@ struct Block {
     void mount(const ViewPtr &parent, const Style &style, const std::string &focus) {
         if (surface.outer) {
             surface.outer->setFrame(frame);
+            surface.outer->setHidden(false);
             return;
         }
         const auto &first = rows.front();
@@ -267,19 +268,23 @@ class Body final : public View, public ScrollViewDelegate {
             }
         }
         if (reset || changedRoute) {
-            for (auto &group : groups_)
-                group.unmount();
             if (reset) {
-                tabLayouts_ = {};
+                dropInactiveTabs();
                 layoutScope_ = scope;
             } else if (!scope.empty() && fillTabs_ && !needsMeasure_ && tab_ > 0 && tab_ < 4 &&
                        (route_ == "book" || route_ == "report" || route_ == "settings") &&
                        rows_.size() <= 256 && std::none_of(rows_.begin(), rows_.end(), [](const Row &row) {
                            return row.kind == "input" || row.has("secure");
                        })) {
-                // Keep measured rows only. No views, listeners or editors survive.
+                // A hidden block remains in the renderer's content table. Reuse
+                // its atlas slots only if plan() accepts the new rows and width.
+                for (auto &group : groups_)
+                    if (group.surface.outer)
+                        group.surface.outer->setHidden(true);
                 tabLayouts_[tab_] = std::move(groups_);
             }
+            for (auto &group : groups_)
+                group.unmount();
             groups_.clear();
             mountedBegin_ = mountedEnd_ = 0;
             sticky_.unmount();
@@ -356,6 +361,14 @@ class Body final : public View, public ScrollViewDelegate {
             message_ = std::move(toast);
         }
         setNeedsLayout();
+    }
+
+    void dropInactiveTabs() {
+        for (auto &tab : tabLayouts_) {
+            for (auto &group : tab)
+                group.unmount();
+            tab.clear();
+        }
     }
 
     void focus(const std::string &key) {
@@ -600,6 +613,12 @@ class Body final : public View, public ScrollViewDelegate {
         for (size_t i = mountedBegin_; i < mountedEnd_; ++i)
             if (i < start || i >= stop)
                 groups_[i].unmount();
+        if (restoringTab_) {
+            for (size_t i = 0; i < groups_.size(); ++i)
+                if (i < start || i >= stop)
+                    groups_[i].unmount();
+            restoringTab_ = false;
+        }
         for (size_t i = start; i < stop; ++i)
             if (rebindVisible_ || i < mountedBegin_ || i >= mountedEnd_)
                 groups_[i].mount(scroll_, style_, focus_);
@@ -614,6 +633,7 @@ class Body final : public View, public ScrollViewDelegate {
         groups_.clear();
         if (layoutWidth_ == 0 && fillTabs_ && tab_ > 0 && tab_ < 4) {
             old = std::move(tabLayouts_[tab_]);
+            restoringTab_ = !old.empty();
             if (auto *stats = SceneMetrics::current)
                 stats->cachedGroups += static_cast<int>(old.size());
         }
@@ -704,6 +724,7 @@ class Body final : public View, public ScrollViewDelegate {
     std::array<double, 4> offsets_{};
     std::string layoutScope_;
     std::array<std::vector<Block>, 4> tabLayouts_;
+    bool restoringTab_ = false;
     double topPadding_ = 0, layoutWidth_ = 0, scrollWidth_ = 0, contentHeight_ = 0, viewport_ = 0;
     std::vector<Row> rows_;
     std::vector<Block> groups_;
@@ -1055,6 +1076,14 @@ std::shared_ptr<uiui::ViewController> GlassLedger::root() {
 
 void GlassLedger::update(Page page) {
     state_->pending = std::move(page);
+}
+
+void GlassLedger::trimMemory() {
+    // A sheet or pushed screen may currently cover the tab owner.
+    if (state_->main && !state_->main->viewControllers().empty()) {
+        if (auto root = std::dynamic_pointer_cast<Screen>(state_->main->viewControllers().front()))
+            root->body()->dropInactiveTabs();
+    }
 }
 
 bool GlassLedger::reconcile() {

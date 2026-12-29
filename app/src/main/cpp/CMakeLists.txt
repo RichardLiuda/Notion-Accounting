@@ -19,6 +19,16 @@ add_subdirectory("${DEPS}/UiUi" "uiui" EXCLUDE_FROM_ALL)
 
 if(ANDROID)
     include(IPRPresentation.cmake)
+    include(IPRAtlas.cmake)
+    # Rasterizing text and vector paths at phone resolution is prohibitively
+    # slow at -O0. Keep the ledger bridge debuggable and optimize only the
+    # vendored renderer, including its font and path dependencies.
+    option(LEDGER_OPTIMIZE_DEBUG_RENDERER "Optimize UiUi and IPR in Android debug builds" ON)
+    if(LEDGER_OPTIMIZE_DEBUG_RENDERER)
+        foreach(renderer IN ITEMS UiUi UiUiAndroid IPRCore IPRClipper2 IPRVulkan IPRVulkanResources IPRAndroid Typeset)
+            target_compile_options(${renderer} PRIVATE "$<$<CONFIG:Debug>:-O2>")
+        endforeach()
+    endif()
 endif()
 
 if(ANDROID AND CMAKE_SIZEOF_VOID_P EQUAL 4)
@@ -27,6 +37,7 @@ endif()
 
 if(NOT ACCOUNTING_DEPS_ONLY)
     add_library(notion_ui SHARED AndroidBridge.cpp GlassLedger.cpp Glyphs.cpp)
+    target_compile_options(notion_ui PRIVATE "$<$<CONFIG:Debug>:-g>")
     target_link_libraries(notion_ui PRIVATE UiUi::Android)
     target_include_directories(notion_ui PRIVATE "${DEPS}/UiUi")
     target_link_options(notion_ui PRIVATE "-Wl,-z,max-page-size=16384")
