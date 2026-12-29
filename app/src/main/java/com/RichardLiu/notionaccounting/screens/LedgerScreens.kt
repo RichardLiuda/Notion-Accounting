@@ -183,20 +183,23 @@ internal class LedgerDraft(
 internal fun GlassPage.newDraft(init: () -> Map<String, String>): LedgerDraft {
     val form = remember("draft") { LedgerDraft(s, route, init) }
     if (form.dirty) {
-        top("放弃草稿", "Trash") {
-            if (!s.saving)
-                confirm("放弃这次输入？", "未保存的内容将被清除。", "放弃", danger = true) {
-                    form.discard()
-                    s.host.close()
-                }
-        }
-        // An untouched editor can use UiUi's interactive dismissal. A real
-        // draft must stay on screen until the user explicitly keeps it.
+        // Leave untouched forms dismissible. Closing a changed form has one
+        // prompt, whether the request came from the sheet or Android Back.
         onBack {
             if (!s.saving) {
                 if (form.dirty)
-                    confirm("保留这次输入？", "再次打开时可继续填写。要清空输入，请点右上角的废纸篓。", "保留草稿") {
-                        s.host.close()
+                    confirm(
+                        "保留这次输入？",
+                        "重启应用前，可以随时回来继续填写。",
+                        "保留草稿",
+                        discardDraft = {
+                            if (!s.saving) {
+                                form.discard()
+                                s.host.close()
+                            }
+                        },
+                    ) {
+                        if (!s.saving) s.host.close()
                     }
                 else s.host.close()
             }

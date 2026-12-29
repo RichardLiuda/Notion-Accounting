@@ -14,6 +14,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.UUID
 import java.util.concurrent.FutureTask
+import kotlinx.datetime.LocalDate
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -163,6 +164,81 @@ class LedgerFlowTest {
     }
 
     private fun has(label: String) = main { presenter.render().rows.any { it[2] == label } }
+
+    @Test
+    fun customPeriodKeepsNavigationSeparateFromDatesAndAppliesOnlyOnConfirmation() {
+        fun open() = event("", "segment", Range.CUSTOM.ordinal.toString())
+        fun calendar() = main { presenter.render().rows.single { it[0] == "dateRange" } }
+        fun choose(command: String) = event(calendar()[2], "dateRange", command)
+        fun span() = main { model.session.customSpan }
+        tab(1)
+        main { model.session.reportDate = LocalDate(2024, 2, 13) }
+        open()
+        assertEquals("29", calendar()[10])
+        choose("toggle")
+        choose("month:13")
+        choose("year:1899")
+        assertEquals("2024-02", calendar()[3])
+        choose("month:12")
+        choose("year:2023")
+        tap("选择日期")
+        assertEquals("2023-12", calendar()[3])
+        choose("day:2024-02-29") // late event from the previous month
+        assertNull(main { presenter.render().back })
+        back()
+        assertNull(main { model.modal })
+        open()
+        choose("previous")
+        choose("previous")
+        choose("day:2023-12-31")
+        assertEquals("1", main { presenter.render().rows.first { it[0] == "segment" }[3] })
+        choose("day:2023-12-30")
+        assertTrue(has("结束日不能早于开始日"))
+        assertTrue(
+            main {
+                val p = presenter.render()
+                p.rows.single { it[0] == "sticky" }[1] !in p.events
+            }
+        )
+        choose("next")
+        choose("next")
+        choose("day:2024-02-29")
+        assertFalse(has("结束日不能早于开始日"))
+        assertNull(span())
+        back()
+        tap("保留草稿")
+        assertNull(span())
+        open()
+        assertEquals("2023-12-31", calendar()[12])
+        assertEquals("2024-02-29", calendar()[13])
+        tap("应用")
+        val applied = Span(LocalDate(2023, 12, 31), LocalDate(2024, 2, 29))
+        assertEquals(applied, span())
+        assertEquals(Range.CUSTOM, main { model.session.range })
+        assertNull(main { model.session.drafts["range"] })
+        tap("自选期间")
+        val today = main { model.session.day }
+        for ((key, length) in
+            listOf("yesterday" to 1, "today" to 1, "seven" to 7, "thirty" to 30)) {
+            choose(key)
+            val end = if (key == "yesterday") today.shift(-1) else today
+            assertEquals(end.shift(1 - length).toString(), calendar()[12])
+            assertEquals(end.toString(), calendar()[13])
+        }
+        back()
+        val stale = main {
+            val prompt = presenter.render()
+            val discard = prompt.rows.single { it[2] == "放弃草稿" }
+            prompt.events.getValue(discard[1])
+        }
+        tap("继续编辑")
+        main { stale("") }
+        assertEquals(today.toString(), calendar()[13])
+        back()
+        tap("放弃草稿")
+        assertEquals(applied, span())
+        assertNull(main { model.session.drafts["range"] })
+    }
 
     @Test
     fun tileKeepsMainDraftAndNavigationAndCommitsOnlyOnce() {

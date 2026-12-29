@@ -24,6 +24,21 @@ function(ledger_navigation_source relative)
     target_sources(UiUi PRIVATE "${output}")
 endfunction()
 
+# The stock sheet asks its delegate at the end of every pan, including tiny
+# scrolls. Ask only after UiUi's projection actually selects the dismiss detent.
+# A veto settles back to the lowest regular detent. A cancelled touch cannot
+# request dismissal. This keeps drag, X and Android Back on the same draft path.
+ledger_navigation_source(Controllers/Presentation/SheetPresentationController.cpp
+[=[            endDrag(layout, state.dragStart + translation, velocity);]=]
+[=[            endDrag(layout, state.dragStart + (pan.state() == GestureState::Ended ? translation : 0), velocity);]=]
+[=[    const bool dismissible = layout.input().dismissible && shouldDismiss();]=]
+[=[    const bool dismissible = layout.input().dismissible;]=]
+[=[    // The sheet spring, or its high-speed variant (damping 0.8) for a flick; the initial velocity is the]=]
+[=[    if (dismissible && target == offsets.size() - 1 && !shouldDismiss()) {
+        target = offsets.size() - 2;
+    }
+    // The sheet spring, or its high-speed variant (damping 0.8) for a flick; the initial velocity is the]=])
+
 # Use the previous page's back item as a template image when system resources
 # are absent. Resolve it before fitting the platter, including on the first
 # frame of a push. Minimal affects the button, never the history row's title.

@@ -6,6 +6,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.SystemClock
 import android.provider.Settings
@@ -20,6 +21,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.datetime.LocalDate
 import me.ktiays.uiui.UiUiHostView
 import org.junit.Assert.*
 import org.junit.Test
@@ -85,6 +87,13 @@ class WindowFlowTest {
 
     private fun tap(label: String) = tap(await(label, true))
 
+    private fun activate(label: String, action: Int = AccessibilityNodeInfo.ACTION_CLICK) {
+        val clickable = action == AccessibilityNodeInfo.ACTION_CLICK
+        await(label, true, clickable)
+        val node = requireNotNull(find(automation.rootInActiveWindow, label, true, clickable))
+        assertTrue(node.performAction(action))
+    }
+
     private fun pointer(down: Long, phase: Int, x: Float, y: Float) {
         val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), phase, x, y, 0)
         event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
@@ -130,9 +139,29 @@ class WindowFlowTest {
         }
     }
 
+    // SurfaceFlinger can still show the old page after UiUi starts the transition.
+    // Take the first frame where the blue 记录 tab has slid under the held finger.
+    // Neither of the two icons under test participates in this readiness check.
+    private fun heldBackFrame(selected: Rect): Bitmap {
+        var frame: Bitmap? = null
+        waitFor("selected tab to enter the held transition") {
+            val image = automation.takeScreenshot() ?: return@waitFor false
+            val w = selected.width()
+            val x0 = selected.left - w / 2
+            val h = selected.height() / 2
+            val pixels = IntArray(w * h)
+            image.getPixels(pixels, 0, w, x0, selected.top, w, h)
+            val blue = pixels.count { (it and 255) - (it shr 16 and 255) > 95 }
+            if (blue > pixels.size / 200) frame = image else image.recycle()
+            frame != null
+        }
+        return requireNotNull(frame)
+    }
+
     // A refresh in didShow can hide a clipped texture from a test that only sees settled
     // pages. Hold the transition open and use the statistics glyph to track the moving bar.
-    private fun checkInteractiveBack(first: Rect, second: Rect, expected: IntArray) {
+    private fun checkInteractiveBack(boxes: List<Rect>, expected: IntArray) {
+        val (first, second, selected) = boxes
         val w = first.width()
         val h = first.height()
         val light = (expected[0] and 255) > 128
@@ -146,8 +175,7 @@ class WindowFlowTest {
                 SystemClock.sleep(32)
                 pointer(down, MotionEvent.ACTION_MOVE, width * progress, y)
             }
-            SystemClock.sleep(180)
-            val image = requireNotNull(automation.takeScreenshot())
+            val image = heldBackFrame(selected)
             try {
                 var count = 0
                 var sum = 0L
@@ -201,11 +229,6 @@ class WindowFlowTest {
             fun more() = await("更多操作", enabled = true, clickable = true)
             val source = more()
             assertFalse(Rect.intersects(source, await("搜索流水", true)))
-            fun activate(label: String) {
-                await(label, true, true)
-                val node = requireNotNull(find(automation.rootInActiveWindow, label, true, true))
-                assertTrue(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-            }
             val reduced =
                 Settings.Global.getFloat(
                     runner.targetContext.contentResolver,
@@ -268,6 +291,7 @@ class WindowFlowTest {
             org.junit.Assume.assumeTrue("Requires the UiUi tab bar", native)
             tap("记录")
             await("连接 Notion")
+            SystemClock.sleep(800)
             val labels = listOf("添加", "统计", "记录", "设置")
             // The navigation title also reads 记录. Only use buttons in the same tab row.
             val boxes = labels.map { await(it, enabled = true, clickable = true) }
@@ -286,12 +310,11 @@ class WindowFlowTest {
                     screen.recycle()
                 }
             }
-            SystemClock.sleep(800)
             val expected = pixels()
             repeat(3) { round ->
                 tap("连接 Notion")
                 await("返回", true)
-                if (round == 0) checkInteractiveBack(boxes[0], boxes[1], expected[0])
+                if (round == 0) checkInteractiveBack(boxes, expected[0])
                 if (round == 1) runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK) else tap("返回")
                 await("连接 Notion", true)
                 SystemClock.sleep(600)
@@ -319,6 +342,58 @@ class WindowFlowTest {
     }
 
     @Test
+    fun uiuiCalendarCanReopenAfterCancellationAndKeepsOnlyConfirmedDates() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            var native = false
+            scenario.onActivity {
+                native = it.window.decorView.nativeSurface()
+                it.model.session.reportDate = LocalDate(2024, 2, 10)
+            }
+            org.junit.Assume.assumeTrue("Requires UiUi calendar controls", native)
+            tap("统计")
+            tap("自选")
+            await("2024年2月29日", true)
+            tap("关闭")
+            await("月", true)
+            tap("自选")
+            tap("2024年2月")
+            activate("2024年", AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            await("2023年2月", true)
+            activate("2023年", AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            await("2024年2月", true)
+            tap("选择日期")
+            tap("2024年2月20日")
+            await("开始日  2月20日", true)
+            tap("2024年2月19日")
+            await("结束日不能早于开始日")
+            assertNull(find(automation.rootInActiveWindow, "应用", true))
+            tap("下月")
+            tap("2024年3月1日")
+            await("结束日  3月1日", true)
+            await("应用", true)
+            tap("关闭")
+            tap("继续编辑")
+            await("2024年3月1日", true)
+            scenario.onActivity { assertNull(it.model.session.customSpan) }
+            noCaptureError()
+            tap("应用")
+            await("自选期间", true, clickable = true)
+            scenario.onActivity {
+                val span = requireNotNull(it.model.session.customSpan)
+                assertEquals("2024-02-20", span.start.toString())
+                assertEquals("2024-03-01", span.end.toString())
+                assertFalse(it.model.session.drafts.containsKey("range"))
+            }
+            tap("自选")
+            await("2024年2月20日", true)
+            tap("关闭")
+            await("自选期间", true, clickable = true)
+            noCaptureError()
+        }
+    }
+
+    @Test
     fun uiuiAlertKeepsTheEditorAndRestoresItOnCancelAndSystemBack() {
         ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
             await("记一笔支出")
@@ -331,12 +406,16 @@ class WindowFlowTest {
                     details()
                 }
             }
-            val editor = await("放弃草稿", true)
-            tap(editor)
-            await("放弃这次输入？")
-            val cancel = await("取消", true)
-            val accept = await("放弃", true)
-            assertFalse(Rect.intersects(cancel, accept))
+            val close = await("关闭", true, clickable = true)
+            assertNull(find(automation.rootInActiveWindow, "放弃草稿", true))
+            tap(close)
+            await("保留这次输入？")
+            val cancel = await("继续编辑", true)
+            val keep = await("保留草稿", true)
+            val discard = await("放弃草稿", true)
+            assertFalse(Rect.intersects(cancel, keep))
+            assertFalse(Rect.intersects(discard, keep))
+            assertFalse(Rect.intersects(cancel, discard))
             assertNull(find(automation.rootInActiveWindow, "保存", true))
             scenario.onActivity {
                 assertEquals("add", it.model.modal?.route)
@@ -344,19 +423,28 @@ class WindowFlowTest {
             }
             noCaptureError()
             tap(cancel)
-            await("放弃草稿", true)
+            await("关闭", true, clickable = true)
             runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             await("保留这次输入？")
             scenario.recreate()
             await("保留草稿", true)
             runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            await("放弃草稿", true)
+            await("关闭", true, clickable = true)
             scenario.onActivity {
                 assertEquals("48.20", it.model.session.drafts["add"]?.get("amount"))
                 assertTrue(it.model.session.current.entries.isEmpty())
             }
+            tap("关闭")
+            tap("保留草稿")
+            await("记一笔支出")
+            scenario.onActivity {
+                assertNull(it.model.modal)
+                assertEquals("48.20", it.model.session.drafts["add"]?.get("amount"))
+                assertTrue(it.model.session.current.entries.isEmpty())
+                it.model.open("add", "详细记账", true)
+            }
+            tap("关闭")
             tap("放弃草稿")
-            tap("放弃")
             await("记一笔支出")
             scenario.onActivity {
                 assertNull(it.model.modal)

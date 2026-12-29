@@ -3,6 +3,7 @@
 #include "CategoryPalette.h"
 #include "Source/Menus/ContextMenu/Internal/ContextMenuView.h"
 #include "Source/Views/NavigationBar/Internal/PlatterContainerView.h"
+#include "Source/Views/ScrollView/Internal/ScrollEdgeEffectView.h"
 #include "Path/PathValidity.h"
 #include "Rendering/SceneSnapshot.h"
 #include "Scene/LayerOutput.h"
@@ -16,6 +17,7 @@
 #include "UiUi/Controllers/Presentation/SheetPresentationController.h"
 #include "UiUi/Views/Button/Button.h"
 #include "UiUi/Views/LiquidLens/LiquidLensView.h"
+#include "UiUi/Views/PickerView/PickerView.h"
 #include "UiUi/Views/ScrollView/ScrollView.h"
 #include "UiUi/Views/SegmentedControl/SegmentedControl.h"
 #include "UiUi/Views/Switch/Switch.h"
@@ -982,8 +984,9 @@ void stackedPages(Scene &s) {
         if (auto scroll = std::dynamic_pointer_cast<ScrollView>(child))
             viewport = scroll;
     require(viewport && viewport->bounds().size.height > 0, "restored sheet has no parent viewport");
-    const auto top = viewport->convertPointToView(viewport->bounds().origin, parent);
-    require(top && top->y >= parent->safeAreaInsets().top, "navigation effect overlaps returning content");
+    const auto top = viewport->convertPointToView({0, 0}, parent);
+    require(top && top->y >= parent->safeAreaInsets().top && viewport->topEdgeEffect().isHidden(),
+            "navigation effect overlaps returning content");
     auto sheet =
         std::dynamic_pointer_cast<NavigationController>(restored.ledger.root()->presentedViewController());
     require(sheet && sheet->viewControllers().size() == 1, "restoration pushed a duplicate picker");
@@ -1302,6 +1305,18 @@ void scrollWindow() {
         if (auto viewport = std::dynamic_pointer_cast<ScrollView>(child))
             scroll = viewport;
     require(scroll != nullptr, "missing history viewport");
+    require(!scroll->topEdgeEffect().isHidden() &&
+                scroll->topEdgeEffect().style() == ScrollEdgeEffectStyle::Automatic &&
+                scroll->minimumContentOffset().y < -24 &&
+                std::abs(scroll->contentOffset().y - scroll->minimumContentOffset().y) < .5,
+            "history did not reserve the navigation area for its native scroll edge");
+    std::shared_ptr<uiui::detail::ScrollEdgeEffectView> edge;
+    for (const auto &view : scroll->allSubviews())
+        if (auto candidate = std::dynamic_pointer_cast<uiui::detail::ScrollEdgeEffectView>(view)) {
+            require(!edge, "duplicate scroll edge effect");
+            edge = candidate;
+        }
+    require(edge && edge->alpha() < .01, "navigation was tinted before the first scroll");
     auto block = [&](const std::string &key) {
         const auto r = s.node(key).bounds;
         auto view = s.window->hitTest({r.origin.x + r.size.width / 2, r.origin.y + r.size.height / 2});
@@ -1312,18 +1327,43 @@ void scrollWindow() {
     };
     const auto first = block("item0");
     const auto before = s.node("item0").bounds.origin.y;
-    scroll->setContentOffset({0, 3}, false);
+    scroll->setContentOffset({0, scroll->minimumContentOffset().y + 3}, false);
     s.advance();
     require(block("item0") == first && std::abs(s.node("item0").bounds.origin.y - before + 3) < .5,
             "small scroll remounted a block or left stale accessibility bounds");
+    const auto depth = first->center().y + first->bounds().size.height / 2 + 2;
+    scroll->setContentOffset({0, scroll->minimumContentOffset().y + depth}, false);
+    s.advance(48);
+    s.validateComposition();
+    require(edge->alpha() > .99, "missing edge tint at offset " + std::to_string(scroll->contentOffset().y) +
+                ", alpha " + std::to_string(edge->alpha()) + ", inset " +
+                std::to_string(scroll->adjustedContentInset().top_) + ", height " +
+                std::to_string(edge->bounds().size.height));
+    require(first->superview() == scroll, "unmounted the content behind the navigation bar");
+    require(scroll->hitTest(first->center()) == scroll,
+            "a blurred row could be activated through the navigation bar");
+    for (const auto &node : s.ledger.nodes())
+        if (node.key.starts_with("item"))
+            require(node.key != "item0" && node.bounds.origin.y >= -scroll->minimumContentOffset().y - .5,
+                    "an obscured row was exposed to accessibility");
+    s.tap("item1");
+    list.highContrast = true;
+    s.show(list);
+    require(scroll->topEdgeEffect().isHidden() && edge->alpha() < .01,
+            "high contrast should separate the navigation bar from the list");
+    list.highContrast = false;
+    s.show(list);
+    require(edge->alpha() > .99, "turning off high contrast lost the scrolled edge");
     scroll->setContentOffset({0, scroll->maximumContentOffset().y}, false);
     s.advance();
     require(!first->superview(), "jump retained the leading block");
     const auto last = block("item47");
     s.tap("item47");
-    scroll->setContentOffset({0, 0}, false);
+    scroll->setContentOffset(scroll->minimumContentOffset(), false);
     s.advance();
-    require(!last->superview(), "reverse jump retained the trailing block");
+    require(!last->superview() && edge->alpha() < .01 &&
+                std::abs(s.node("item0").bounds.origin.y - before) < .5,
+            "return to top retained stale content or the navigation tint");
     list.rows.resize(3);
     s.show(list);
     const auto second = block("item1");
@@ -1343,6 +1383,98 @@ void scrollWindow() {
     s.show(list);
     require(!second->superview(), "appearance change retained a stale block");
     s.tap("replacement");
+}
+
+void dateRangePicker() {
+    Scene s;
+    Page report{{"page", "report", "统计", "1", "", "", "", "root", "", {"0", "0"}},
+                {{"segment", "period", "", "2", "", "", "", "tap,reportRange", "",
+                  {"日", "周", "月", "年", "自选"}}}};
+    s.show(report);
+    const auto bounds = s.node("period", "4").bounds;
+    auto hit = s.window->hitTest({bounds.origin.x + bounds.size.width / 2, bounds.origin.y + 20});
+    while (hit && !std::dynamic_pointer_cast<SegmentedControl>(hit))
+        hit = hit->superview();
+    auto control = std::dynamic_pointer_cast<SegmentedControl>(hit);
+    require(control && control->selectedSegmentIndex() == 2, "report range missing");
+    s.tap("period", "4");
+    require(control->selectedSegmentIndex() == 2, "opening a picker prematurely changed the report");
+    s.tap("period", "4");
+    report.rows[0].value = "4";
+    s.show(report);
+    require(control->selectedSegmentIndex() == 4, "applying a range did not update the report");
+    s.tap("period", "4");
+    Page range{{"page", "range", "自选期间", "1", "", "", "", "modal", "", {"1", "0"}},
+               {{"segment", "ends", "", "0", "", "", "", "tap,dates", "", {"开始日  2月1日", "结束日  2月29日"}},
+                {"dateRange", "days", "2024年2月", "2024-02", "2024-02-15", "", "", "tap", "",
+                 {"3", "29", "一二三四五六日", "2024-02-01", "2024-02-29"}},
+                {"sticky", "apply", "应用", "", "", "", "blue", "tap"}}};
+    auto &days = range.rows[1];
+    const auto picker = [&]() -> std::shared_ptr<PickerView> {
+        const auto f = s.node("days", "year").bounds;
+        auto hit = s.window->hitTest({f.origin.x + f.size.width / 2, f.origin.y + f.size.height / 2});
+        for (; hit; hit = hit->superview())
+            if (auto view = std::dynamic_pointer_cast<PickerView>(hit))
+                return view;
+        return {};
+    };
+    s.show(range);
+    const auto glass = visibleGlass(s.window);
+    s.tap("days", "day:2024-02-29", true);
+    s.tap("days", "day:2024-02-10");
+    days.extras[3] = "2024-02-10";
+    range.rows[0].value = "1";
+    range.rows[0].extras[0] = "开始日  2月10日";
+    s.show(range);
+    s.tap("ends", "0");
+    s.tap("days", "seven");
+    s.tap("days", "next");
+    const auto february = days;
+    days.title = "2024年3月";
+    days.value = "2024-03";
+    days.extras[0] = "4";
+    days.extras[1] = "31";
+    s.ledger.update(range);
+    s.advance(4);
+    s.validateComposition();
+    for (const auto &node : s.ledger.nodes())
+        require(node.value.rfind("day:", 0) != 0, "moving calendar exposed stale date coordinates");
+    s.node("days", "previous");
+    days = february;
+    s.show(range);
+    s.tap("days", "day:2024-02-29");
+    s.tap("days", "toggle");
+    days.flags = "tap,wheels";
+    s.show(range);
+    auto wheels = picker();
+    require(wheels && wheels->numberOfComponents() == 2 && wheels->numberOfRowsInComponent(0) == 301 &&
+                wheels->selectedRowInComponent(0) == 124 && wheels->selectedRowInComponent(1) == 1,
+            "calendar did not select the displayed year and month in UiUi");
+    s.events.clear();
+    days.title = "2025年1月";
+    days.value = "2025-01";
+    days.extras[0] = "2";
+    days.extras[1] = "31";
+    s.show(range);
+    require(picker() == wheels && wheels->selectedRowInComponent(0) == 125 &&
+                wheels->selectedRowInComponent(1) == 0 && s.events.empty(),
+            "programmatic paging rebuilt the wheels or edited a draft");
+    days.flags = "tap";
+    s.show(range);
+    require(!wheels->superview() && visibleGlass(s.window) == glass, "month change left a floating control");
+    s.tap("days", "day:2025-01-31");
+    s.scene->setBounds({0, 0, 320, 600});
+    s.window->setFrame(s.scene->layer()->bounds());
+    range.scale = 1.8;
+    range.highContrast = range.reduceMotion = true;
+    s.show(range);
+    s.tap("days", "day:2025-01-01");
+    s.tap("days", "previous");
+    s.tap("days", "toggle");
+    days.flags = "tap,wheels";
+    s.show(range);
+    require(picker() != nullptr, "narrow month picker missing");
+    s.tap("apply");
 }
 
 void confirmationAlerts() {
@@ -1376,6 +1508,24 @@ void confirmationAlerts() {
     const auto editor = std::dynamic_pointer_cast<NavigationController>(main->presentedViewController());
     require(editor != nullptr, "missing editor");
     const auto base = editor->topViewController();
+    auto pull = [&](double distance, PointerPhase phase) {
+        const auto bar = s.node("back").bounds;
+        const double y = bar.origin.y + bar.size.height / 2;
+        s.events.clear();
+        s.sample(PointerPhase::Began, {180, y});
+        for (int i = 1; i <= 12; ++i)
+            s.sample(PointerPhase::Moved, {180, y + i * distance / 12});
+        s.advance(10);
+        s.sample(phase, {180, y + distance});
+        s.advance(80);
+        require(main->presentedViewController() == editor, "sheet drag lost the editor");
+    };
+    pull(48, PointerPhase::Ended);
+    require(s.events.empty(), "small drag requested a draft decision");
+    pull(600, PointerPhase::Cancelled);
+    require(s.events.empty(), "cancelled pan requested a draft decision");
+    pull(600, PointerPhase::Ended);
+    require(s.events.size() == 1 && s.events[0].key == "back", "drag bypassed the draft prompt");
     request = sheet;
     request.rows.push_back(alert);
     s.show(request);
@@ -1387,13 +1537,23 @@ void confirmationAlerts() {
             "back committed an action or closed the editor");
     s.tap("amount");
     request.rows.back().tone = "blue";
+    request.rows.back().title = "保留这次输入？";
     request.rows.back().detail = "保留草稿";
+    request.rows.back().extras = {"keep", "cancel", "继续编辑", "discard", "放弃草稿"};
     s.show(request);
     presented = std::dynamic_pointer_cast<AlertController>(editor->presentedViewController());
-    require(presented && presented->preferredAction() &&
-                presented->preferredAction()->style() == AlertAction::Style::Default,
-            "missing ordinary preferred action on the original sheet");
-    s.tap("delete");
+    require(presented && presented->actions().size() == 3 &&
+                presented->preferredAction() == presented->actions()[1] &&
+                presented->actions()[1]->style() == AlertAction::Style::Default &&
+                presented->actions()[2]->style() == AlertAction::Style::Destructive &&
+                s.ledger.nodes().size() == 5, "draft exit lost a native action or exposed the editor");
+    s.tap("cancel");
+    s.show(sheet);
+    s.show(request);
+    s.tap("discard");
+    s.show(sheet);
+    s.show(request);
+    s.tap("keep");
     s.show(page);
     require(!main->presentedViewController(), "editor remained after confirming close");
     Scene recreated;
@@ -1439,6 +1599,7 @@ int main() {
         navigationChecks();
         predictiveBack();
         recordTools();
+        dateRangePicker();
         confirmationAlerts();
         quickTile();
         categoryPalette();

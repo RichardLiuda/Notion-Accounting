@@ -117,7 +117,7 @@ internal fun GlassPage.reportScreen() {
     val totals = report.totals
     fun custom() = s.host.open("range", "自选期间", true)
     top("期间明细", "Bars") { s.host.open("reportList/all", "期间明细", false) }
-    segment(Range.entries.map { it.label }, range.ordinal) { index ->
+    segment(Range.entries.map { it.label }, range.ordinal, flags = "reportRange") { index ->
         val selected = Range.entries[index]
         if (selected == Range.CUSTOM) custom() else s.range = selected
     }
@@ -305,14 +305,78 @@ internal fun GlassPage.rangeScreen() {
         val span = s.span()
         mapOf("start" to span.start.toString(), "end" to span.end.toString())
     }
-    group {
-        dateLine("开始日", f["start"]) { f["start"] = it }
-        dateLine("结束日", f["end"]) { f["end"] = it }
+    val start = LocalDate.parse(f["start"])
+    val end = LocalDate.parse(f["end"])
+    val editingEnd = state["edge"] == "end"
+    val active = if (editingEnd) end else start
+    val month = state["month"]?.let { LocalDate.parse(it) } ?: active.monthStart()
+    val wheels = state["picker"] == "wheels"
+    val today = s.day
+    val monday = s.current.settings.weekStartsMonday
+    fun browse(date: LocalDate) {
+        if (date.year in 1900..2200) state["month"] = date.monthStart().toString()
     }
-    commitButton("应用") {
-        val start = LocalDate.parse(f["start"])
-        val end = LocalDate.parse(f["end"])
-        require(end >= start) { "结束日不能早于开始日" }
+    fun edit(last: Boolean, date: LocalDate) {
+        state["edge"] = if (last) "end" else "start"
+        state.remove("picker")
+        browse(date)
+    }
+    fun shortDate(date: LocalDate) =
+        if (start.year == end.year) date.chineseDay()
+        else "${date.year}/${date.month.number}/${date.day}"
+    segment(
+        listOf("开始日  ${shortDate(start)}", "结束日  ${shortDate(end)}"),
+        if (editingEnd) 1 else 0,
+        flags = "dates",
+    ) { index ->
+        edit(index == 1, if (index == 1) end else start)
+    }
+    dateRange(month, today, monday, start, end, wheels) { command ->
+        // A flick can finish while the picker is closing. Only an explicit day or
+        // shortcut edits the draft. Paging through months never changes the report.
+        when {
+            command == "toggle" -> state["picker"] = if (wheels) "calendar" else "wheels"
+            command == "previous" -> browse(month.monthShift(-1))
+            command == "next" -> browse(month.monthShift(1))
+            command.startsWith("year:") && wheels -> {
+                val year = command.substringAfter(':').toIntOrNull() ?: return@dateRange
+                if (year in 1900..2200) browse(LocalDate(year, month.month, 1))
+            }
+            command.startsWith("month:") && wheels -> {
+                val number = command.substringAfter(':').toIntOrNull() ?: return@dateRange
+                if (number in 1..12) browse(LocalDate(month.year, number, 1))
+            }
+            command.startsWith("day:") && !wheels -> {
+                val picked =
+                    runCatching { LocalDate.parse(command.substringAfter(':')) }.getOrNull()
+                        ?: return@dateRange
+                if (picked.monthStart() != month) return@dateRange
+                f[if (editingEnd) "end" else "start"] = picked.toString()
+                // Stay on the month the user just chose, even when the previous
+                // end date belongs to a different month.
+                if (!editingEnd) edit(true, picked)
+            }
+            command in listOf("yesterday", "today", "seven", "thirty") -> {
+                val last = if (command == "yesterday") today.shift(-1) else today
+                val first =
+                    when (command) {
+                        "seven" -> last.shift(-6)
+                        "thirty" -> last.shift(-29)
+                        else -> last
+                    }
+                f.patch("start" to first.toString(), "end" to last.toString())
+                edit(true, last)
+            }
+        }
+    }
+    if (wheels) {
+        commitButton("选择日期") { state.remove("picker") }
+        return
+    }
+    val valid = end >= start
+    if (!valid) hint("结束日不能早于开始日", "orange")
+    commitButton("应用", enabled = valid) {
+        require(valid) { "结束日不能早于开始日" }
         s.customSpan = Span(start, end)
         s.range = Range.CUSTOM
         f.discard()

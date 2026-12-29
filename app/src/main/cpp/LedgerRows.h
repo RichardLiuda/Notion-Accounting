@@ -525,12 +525,37 @@ inline void keypad(const ViewPtr &parent, const Style &s, const Row &r, double w
     }
 }
 
+// The final report segment opens an editor. The app commits that selection
+// only on Apply, so a cancelled edit must leave the prior period selected.
+// UiUi normally suppresses ValueChanged for a tap on the selected segment.
+class ReportRangeControl final : public SegmentedControl {
+  public:
+    explicit ReportRangeControl(bool animated) : animated_(animated) {}
+
+  protected:
+    void endTracking(const std::shared_ptr<Touch> &touch, const uiui::Event &event) override {
+        const auto prior = selectedSegmentIndex();
+        SegmentedControl::endTracking(touch, event);
+        const auto selected = selectedSegmentIndex();
+        if (!selected || *selected + 1 != numberOfSegments())
+            return;
+        if (prior != selected)
+            setSelectedSegmentIndex(prior, animated_);
+        else if (isTouchInside())
+            sendActionsForControlEvents(ControlEvent::ValueChanged);
+    }
+
+  private:
+    bool animated_;
+};
+
 inline void segment(const ViewPtr &parent, const Style &s, const Row &r, double w, double h,
                     std::vector<Target> &targets) {
     const int count = int(r.extras.size());
     if (count == 0)
         return;
-    auto control = std::make_shared<SegmentedControl>();
+    auto control = r.has("reportRange") ? std::make_shared<ReportRangeControl>(!s.reduced)
+                                        : std::make_shared<SegmentedControl>();
     // UiUi captures the titles for its moving lens. Inheriting vibrancy from
     // the parent glass makes each title read from that very capture. Keep
     // the stock lens and typography, with ordinary light/dark label colors.

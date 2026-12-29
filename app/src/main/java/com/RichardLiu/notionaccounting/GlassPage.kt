@@ -1,11 +1,16 @@
 package com.RichardLiu.notionaccounting
 
 import accounting.model.Money
+import accounting.model.monthEnd
+import accounting.model.weekStart
 import accounting.ui.LedgerSession
 import accounting.ui.Symbol
 import accounting.ui.categorySymbol
 import androidx.compose.runtime.*
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.daysUntil
+import kotlinx.datetime.number
 
 // Stay stable across redraws but never reuse a different page’s button coordinates.
 private val nextSurfaceId = AtomicLong()
@@ -89,6 +94,7 @@ internal sealed class GlassOverlay(val title: String) {
         val message: String,
         val accept: String,
         val danger: Boolean,
+        val discardDraft: (() -> Unit)?,
         val confirm: () -> Unit,
     ) : GlassOverlay(title)
 }
@@ -304,10 +310,36 @@ internal class GlassPage(
         change: (String) -> Unit,
     ) = row("input", title, value, placeholder, flags = type, enabled = enabled, action = change)
 
-    fun segment(items: List<String>, selected: Int, action: (Int) -> Unit) =
-        row("segment", "", selected.toString(), extra = items) {
+    fun segment(items: List<String>, selected: Int, flags: String = "", action: (Int) -> Unit) =
+        row("segment", "", selected.toString(), extra = items, flags = flags) {
             it.toIntOrNull()?.takeIf { index -> index in items.indices }?.let(action)
         }
+
+    fun dateRange(
+        month: LocalDate,
+        today: LocalDate,
+        monday: Boolean,
+        start: LocalDate,
+        end: LocalDate,
+        wheels: Boolean,
+        change: (String) -> Unit,
+    ) =
+        row(
+            "dateRange",
+            "${month.year}年${month.month.number}月",
+            month.toString().take(7),
+            today.toString(),
+            flags = if (wheels) "wheels" else "",
+            extra =
+                listOf(
+                    month.weekStart(monday).daysUntil(month).toString(),
+                    month.monthEnd().day.toString(),
+                    if (monday) "一二三四五六日" else "日一二三四五六",
+                    start.toString(),
+                    end.toString(),
+                ),
+            action = change,
+        )
 
     fun calendar(title: String, days: List<String>, selected: Int, action: (Int) -> Unit) =
         row("calendar", title, selected.toString(), extra = days) {
@@ -388,9 +420,11 @@ internal class GlassPage(
         message: String,
         accept: String = "确认",
         danger: Boolean = false,
+        discardDraft: (() -> Unit)? = null,
         action: () -> Unit,
     ) {
-        memory.overlay = GlassOverlay.Confirm(title, message, accept, danger, action)
+        if (memory.overlay == null)
+            memory.overlay = GlassOverlay.Confirm(title, message, accept, danger, discardDraft, action)
     }
 
     fun overlay(value: GlassOverlay) {
@@ -469,24 +503,32 @@ internal class GlassPage(
                     action("加载更多", "secondary") { value.limit += 60 }
             }
             is GlassOverlay.Confirm -> {
+                fun choose(action: () -> Unit) {
+                    if (memory.overlay !== value) return
+                    dismiss()
+                    action()
+                }
                 hint(value.message)
                 action(value.accept, if (value.danger) "danger" else "blue") {
-                    if (memory.overlay === value) {
-                        dismiss()
-                        value.confirm()
-                    }
+                    choose(value.confirm)
                 }
-                action("取消", "secondary") { dismiss() }
+                action(if (value.discardDraft != null) "继续编辑" else "取消", "secondary") {
+                    dismiss()
+                }
+                value.discardDraft?.let { discard ->
+                    action("放弃草稿", "danger") { choose(discard) }
+                }
             }
         }
     }
 
     // The native controller owns its presentation. Only the current prompt's keys can
-    // perform the two actions, including when TalkBack activates a button directly.
+    // perform these actions, including when TalkBack activates a button directly.
     fun alertRow(): Array<String>? {
         val alert = activeOverlay as? GlassOverlay.Confirm ?: return null
         val message = rows.first { it[0] == "hint" }
-        val (accept, cancel) = rows.filter { it[0] == "action" }
+        val actions = rows.filter { it[0] == "action" }
+        val (accept, cancel) = actions
         return arrayOf(
             "alert",
             message[1],
@@ -500,7 +542,7 @@ internal class GlassPage(
             accept[1],
             cancel[1],
             cancel[2],
-        )
+        ) + actions.drop(2).flatMap { listOf(it[1], it[2]) }
     }
 
     fun finish(

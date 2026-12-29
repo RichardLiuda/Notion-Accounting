@@ -8,7 +8,14 @@
 
 截图取自模拟器，使用虚构账目。iPhone 和 Android 手机按竖屏设计。桌面端暂缓。
 
-### Android 2.2.8 记录与返回
+### Android 2.2.9 滚动、选日期与草稿
+
+- **滚动查看**　上滑时，列表滑到标题和工具按钮下方的部分会[逐渐模糊](docs/screens/android-scroll-edge.png)，下拉回到顶部时恢复清晰。高对比度下使用实色背景。
+- **按日期查账**　在液态玻璃模式下打开「统计 → 自选」。点[日历](docs/screens/android-range.png)上的开始日后，再点结束日。用箭头跨月，或点年月标题调出[年月滚轮](docs/screens/android-range-wheels.png)。要改某一端，先点上方对应的日期。
+- **快速选取**　可直接选昨天、今天、近 7 天或近 30 天。近 7 天和近 30 天都包含今天。点「应用」才会更新统计，结束日早于开始日时会提示修正。
+- **退出编辑**　没改内容可直接关闭。有改动时，点右上角关闭、下拉关闭或用系统返回，都在[同一个弹窗](docs/screens/android-draft-exit.png)选择「保留草稿」「放弃草稿」或「继续编辑」。保留的表单草稿只在本次应用进程中有效。放弃草稿不会删除已保存的流水。
+
+### Android 记录与返回
 
 - **查看流水**　液态玻璃模式下，用「记录」顶部的左右箭头切换月份，点「本月」复位。结余下方可在全部、支出、收入、转账和退款间切换。放大镜仍可直接搜索。
 - **更多操作**　点右上角「…」打开[玻璃菜单](docs/screens/android-ledger-menu.png)，可筛选、切换日期范围、按日期分组或隐藏金额。「排序方式」从菜单内展开，可选最新或最早在前。排序作用于完整查询结果，随后才分页。分组和排序保留在当前账本的本次浏览中。
@@ -18,7 +25,7 @@
 
 - **下拉记一笔**　从「设置 → 快捷记账」添加磁贴。点磁贴后，记账小窗浮在当前应用上方。输入金额，选好分类、账户和收支方向，点记账按钮即可回到原应用。点关闭或窗外会丢弃小窗草稿，首页原有输入会保留。
 - **中断续填**　系统收回小窗时，未提交的输入会加密暂存在本机。30 分钟内再点磁贴可继续填写。快捷记账不会为此发送通知。
-- **原位确认**　使用液态玻璃时，放弃草稿、删除流水、切换账本和断开连接等操作由 UiUi 弹窗确认。点取消后可在原处继续编辑。
+- **原位确认**　使用液态玻璃时，删除流水、切换账本和断开连接等操作由 UiUi 弹窗确认。点「取消」会回到原页面。
 - **返回时的底栏**　从「连接 Notion」返回时，底栏跟随页面实时绘制，修复了「添加」被浅色色块短暂遮挡的问题。可按[底栏检查步骤](docs/Android-玻璃切页诊断.md#检查返回动画中的底栏)复测。
 - **收到付款提醒后记账**　在「设置 → 付款提醒」主动开启，再分别允许发送通知和通知使用权。收到能识别的微信或支付宝人民币付款成功通知时，轻点系统提醒，核对金额、账户与分类，最后点「记一笔支出」。不会自动保存。
 - **隐私和覆盖范围**　默认关闭。系统通知使用权范围较广，应用仅匹配指定来源的成功通知，不读屏，不记录通知正文。只在付款页看到成功提示、没有通知或通知隐藏金额时，可直接用磁贴。详见[使用方式、限制和排查](docs/Android-快捷记账和付款提醒.md)。
@@ -106,7 +113,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 | 用途 | 构建方法 | 安装效果 |
 | --- | --- | --- |
-| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.2.8-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.2.9-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
 | 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion Accounting Preview」，数据独立 |
 | 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
 

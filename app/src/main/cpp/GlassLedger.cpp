@@ -4,6 +4,7 @@
 #include "Scene/LayerOutput.h"
 #include "ChoiceMenu.h"
 #include "LedgerRows.h"
+#include "RangeCalendar.h"
 #include "Source/Controllers/NavigationController/Internal/NavigationTransitionAnimator.h"
 #include "Source/Menus/ContextMenu/Internal/ContextMenuView.h"
 #include "UiUi/Controllers/AlertController/AlertController.h"
@@ -97,6 +98,7 @@ struct Block {
     std::vector<Cell> cells;
     Rect frame{};
     Surface surface;
+    std::shared_ptr<RangeCalendar> calendar;
     std::vector<Target> targets;
 
     void unmount() {
@@ -107,6 +109,7 @@ struct Block {
             surface.outer->removeFromSuperview();
         }
         targets.clear();
+        calendar.reset();
         surface = {};
     }
 
@@ -119,11 +122,15 @@ struct Block {
             if (rows[i] == next[i])
                 continue;
             const auto &r = next[i];
+            if (r.kind == "dateRange" && r.kind == rows[i].kind && r.key == rows[i].key)
+                continue;
             if (r.kind != "segment" && r.kind != "direction" && r.kind != "toggle" && r.kind != "category" &&
                 !(r.kind == "input" && r.key == focus))
                 return false;
             Row comparable = rows[i];
             comparable.value = r.value;
+            if (r.kind == "segment" && r.has("dates") && comparable.extras.size() == r.extras.size())
+                comparable.extras = r.extras;
             if (r.kind == "category") {
                 comparable.icon = r.icon;
                 comparable.tone = r.tone;
@@ -141,6 +148,10 @@ struct Block {
                 const auto &item = next[i];
                 if (rows[i] == item)
                     continue;
+                if (calendar && item.kind == "dateRange") {
+                    calendar->bind(item, style, targets);
+                    continue;
+                }
                 auto t = std::find_if(targets.begin(), targets.end(),
                                       [&](auto &target) { return target.key == item.key; });
                 if (t == targets.end())
@@ -153,6 +164,9 @@ struct Block {
                     if (t->editable)
                         t->editable->setText(item.value);
                 } else if (auto segment = std::dynamic_pointer_cast<SegmentedControl>(t->anchor)) {
+                    for (size_t index = 0; index < item.extras.size(); ++index)
+                        if (rows[i].extras[index] != item.extras[index])
+                            segment->setTitle(item.extras[index], index);
                     if (item.index() < segment->numberOfSegments() &&
                         segment->selectedSegmentIndex() != item.index())
                         segment->setSelectedSegmentIndex(item.index(), animated);
@@ -195,6 +209,13 @@ struct Block {
             v->setUserInteractionEnabled(!bare(first));
             surface = {v, v};
         }
+        if (first.kind == "dateRange") {
+            calendar = std::make_shared<RangeCalendar>();
+            calendar->setFrame(surface.content->bounds());
+            surface.content->addSubview(calendar);
+            calendar->bind(first, style, targets);
+            return;
+        }
         double y = 0;
         for (size_t i = 0; i < rows.size(); ++i) {
             const auto &r = rows[i];
@@ -229,6 +250,18 @@ class FloatingControls final : public View {
     }
 };
 
+// Content under the navigation bar is still drawn for UiUi's variable blur.
+// A tap in a gap between the bar items must never activate that content.
+class LedgerScrollView final : public ScrollView {
+  public:
+    ViewPtr hitTest(ipr::Point point) override {
+        auto hit = ScrollView::hitTest(point);
+        if (hit && point.y < bounds().origin.y + adjustedContentInset().top_)
+            return shared_from_this();
+        return hit;
+    }
+};
+
 // A scroll view holds just the visible groups and a short prefetch margin.
 // Keep the current offset through validation and network updates. The quick
 // action and tab bar use independent layers above the same scroll content.
@@ -237,14 +270,15 @@ class Body final : public View, public ScrollViewDelegate {
     void install(const std::shared_ptr<Body> &self) {
         // Android may recreate the window on a sheet before its parent has a page.
         setBackgroundColor(Color::systemGroupedBackground());
-        scroll_ = std::make_shared<ScrollView>();
+        scroll_ = std::make_shared<LedgerScrollView>();
         scroll_->setDelegate(self);
-        scroll_->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Never);
+        scroll_->setContentInsetAdjustmentBehavior(ScrollViewContentInsetAdjustmentBehavior::Always);
         scroll_->setAutomaticallyAdjustsScrollIndicatorInsets(false);
         scroll_->setDirectionalLockEnabled(true);
         scroll_->setClipsToBounds(true);
-        // The viewport starts below the navigation bar, including on sheets.
-        scroll_->topEdgeEffect().setHidden(true);
+        // The navigation controller supplies the bar's actual position and
+        // height. UiUi owns the blur ramp and reveals it only on underlap.
+        scroll_->topEdgeEffect().setStyle(ScrollEdgeEffectStyle::Automatic);
         addSubview(scroll_);
         // Fade only the last strip of content under the floating controls.
         edge_ = block(shared_from_this(), {});
@@ -262,6 +296,8 @@ class Body final : public View, public ScrollViewDelegate {
         floating_->addPrivateSubview(cachedControls_);
     }
 
+    std::shared_ptr<ScrollView> contentScroll() const { return scroll_; }
+
     void bind(const Page &page, const std::shared_ptr<Glyphs> &glyphs, Event send, bool atRoot) {
         const bool changedRoute = route_ != page.header.key || tab_ != page.header.index();
         const bool appearance = !style_.glyphs || style_.scale != page.scale || style_.dark != page.dark ||
@@ -272,7 +308,7 @@ class Body final : public View, public ScrollViewDelegate {
         const bool reset = appearance || scope != layoutScope_;
         if (changedRoute) {
             if (tab_ >= 0 && tab_ < 4)
-                offsets_[tab_] = scroll_->contentOffset().y;
+                offsets_[tab_] = scrollDistance();
             restoreOffset_ = atRoot && page.header.index() >= 0 && page.header.index() < 4
                                  ? offsets_[page.header.index()]
                                  : 0.;
@@ -325,6 +361,7 @@ class Body final : public View, public ScrollViewDelegate {
         route_ = page.header.key;
         tab_ = page.header.index();
         setBackgroundColor(style_.canvas());
+        scroll_->setBackgroundColor(style_.canvas());
         if (appearance) {
             const auto color = style_.canvas().components(traitCollection());
             auto stop = [color](float alpha) {
@@ -429,7 +466,11 @@ class Body final : public View, public ScrollViewDelegate {
     void appendNodes(std::vector<Node> &nodes) const {
         const auto clip = visibleArea();
         for (size_t i = mountedBegin_; i < mountedEnd_; ++i) {
-            for (const auto &t : groups_[i].targets) {
+            const auto &group = groups_[i];
+            const bool paging = group.calendar && group.calendar->moving();
+            for (const auto &t : group.targets) {
+                if (paging && (t.value.rfind("day:", 0) == 0 || t.value == "year" || t.value == "month"))
+                    continue;
                 if (auto bounds = intersect(t.bounds(), clip))
                     nodes.push_back({t.key, t.value, *bounds});
             }
@@ -454,8 +495,8 @@ class Body final : public View, public ScrollViewDelegate {
     bool scroll(bool forward) {
         const double current = scroll_->contentOffset().y;
         const double delta = std::max(44., visibleArea().size.height * .78);
-        const double next = std::clamp(current + (forward ? delta : -delta), 0.,
-                                       std::max(0., scroll_->maximumContentOffset().y));
+        const double next = std::clamp(current + (forward ? delta : -delta),
+                                       scroll_->minimumContentOffset().y, scroll_->maximumContentOffset().y);
         if (std::abs(next - current) < .5)
             return false;
         scroll_->setContentOffset({0, next}, !style_.reduced);
@@ -487,11 +528,13 @@ class Body final : public View, public ScrollViewDelegate {
         const auto safe = safeAreaInsets();
         const double w = std::max(1., b.size.width - safe.left - safe.right);
         const double h = std::max(1., b.size.height - safe.top - safe.bottom);
-        // UiUi measures the scroll edge before binding the returning screen.
-        // Even an empty parent needs a viewport below the navigation bar.
+        // UiUi measures the bar in viewport coordinates before binding the
+        // first page, including the empty parent of a restored sheet. Keep
+        // the viewport origin stable and inset the contents, not the frame.
         layingOut_ = true;
-        scroll_->setFrame({safe.left, safe.top, w, h});
+        scroll_->setFrame({safe.left, 0, w, h + safe.top});
         if (!style_.glyphs) {
+            scroll_->topEdgeEffect().setHidden(true);
             layingOut_ = false;
             return;
         }
@@ -545,10 +588,21 @@ class Body final : public View, public ScrollViewDelegate {
         edge_->setHidden(padding < 24 || contentHeight_ <= viewport_);
         edge_->setFrame({safe.left, floor - 16, w, padding + 16});
         edgeFade_->setFrame(edge_->bounds());
-        scroll_->setVerticalScrollIndicatorInsets({0, 0, padding, 0});
+        scroll_->topEdgeEffect().setHidden(style_.popup || style_.contrast || contentHeight_ <= viewport_);
+        if (style_.contrast && !style_.popup) {
+            if (!solidBar_)
+                solidBar_ = block(shared_from_this(), {});
+            solidBar_->setFrame({0, 0, b.size.width, safe.top});
+            solidBar_->setBackgroundColor(style_.canvas());
+        } else if (solidBar_) {
+            solidBar_->removeFromSuperview();
+            solidBar_.reset();
+        }
+        scroll_->setVerticalScrollIndicatorInsets({safe.top, 0, padding, 0});
         scroll_->setContentSize({w, contentHeight_ + padding});
-        const double end = std::max(0., scroll_->maximumContentOffset().y);
-        const double before = scroll_->contentOffset().y;
+        const double origin = scroll_->minimumContentOffset().y;
+        const double end = scroll_->maximumContentOffset().y - origin;
+        const double before = scrollDistance();
         double desired = restoreOffset_.value_or(before);
         if (reveal_) {
             for (const auto &group : groups_) {
@@ -566,7 +620,7 @@ class Body final : public View, public ScrollViewDelegate {
         desired = std::clamp(desired, 0., end);
         if ((restoreOffset_ || reveal_ || (!scroll_->isDragging() && !scroll_->isDecelerating())) &&
             std::abs(before - desired) > .25)
-            scroll_->setContentOffset({0, desired}, false);
+            scroll_->setContentOffset({0, origin + desired}, false);
         restoreOffset_.reset();
         reveal_ = false;
         updateBackdrop();
@@ -589,7 +643,7 @@ class Body final : public View, public ScrollViewDelegate {
         // invalidate a manual LayerOutput. Draw the live glass until the page has appeared.
         const bool cache = settled_ && hasGlass && !(pinned_ && pinned_->has("busy")) &&
                            contentHeight_ + 20 <= viewport_ &&
-                           contentHeight_ + 20 <= viewport_ + scroll_->contentOffset().y;
+                           contentHeight_ + 20 <= viewport_ + scrollDistance();
         if (auto *stats = SceneMetrics::current)
             stats->backdrop = cache ? 1 : 0;
         const auto source = floating_->layer();
@@ -618,9 +672,17 @@ class Body final : public View, public ScrollViewDelegate {
         });
     }
 
+    // Offset zero in the ledger means "at the top", even when the native
+    // scroll view's resting offset is negative or the title changes height.
+    double scrollDistance() const {
+        return scroll_->contentOffset().y - scroll_->minimumContentOffset().y;
+    }
+
     Rect visibleArea() const {
-        const auto frame = screenRect(scroll_);
-        return {frame.origin.x, frame.origin.y, frame.size.width, std::min(frame.size.height, viewport_)};
+        auto clip = scroll_->bounds();
+        clip.origin.y = scrollDistance();
+        clip.size.height = std::min(clip.size.height, viewport_);
+        return screenRect(scroll_, clip).value_or(Rect{});
     }
 
     void mountVisible() {
@@ -701,7 +763,8 @@ class Body final : public View, public ScrollViewDelegate {
                     stats->measured += static_cast<int>(batch.size());
                 group.rows = std::move(batch);
                 for (const auto &item : group.rows) {
-                    auto cell = measure(item, style_, width);
+                    auto cell = item.kind == "dateRange" ? Cell{RangeCalendar::height}
+                                                         : measure(item, style_, width);
                     group.cells.push_back(cell);
                     group.frame.size.height += cell.height;
                 }
@@ -765,6 +828,7 @@ class Body final : public View, public ScrollViewDelegate {
     std::shared_ptr<FloatingControls> floating_;
     ViewPtr cachedControls_;
     ViewPtr edge_;
+    ViewPtr solidBar_;
     std::shared_ptr<ipr::GradientLayer> edgeFade_;
     std::shared_ptr<TabBar> tabs_;
     std::optional<Row> pinned_, message_;
@@ -802,6 +866,7 @@ class Screen final : public ViewController {
         result->body_ = std::make_shared<Body>();
         result->body_->install(result->body_);
         result->setView(result->body_);
+        result->setContentScrollView(result->body_->contentScroll(), ScreenEdge::Top);
         return result;
     }
 
@@ -951,6 +1016,8 @@ std::vector<Node> alertNodes(const std::shared_ptr<AlertController> &alert, cons
                 result.push_back({prompt.extras[0], {}, screenRect(button)});
             else if (titleBounds(button, prompt.extras[2]))
                 result.push_back({prompt.extras[1], {}, screenRect(button)});
+            else if (prompt.extras.size() == 5 && titleBounds(button, prompt.extras[4]))
+                result.push_back({prompt.extras[3], {}, screenRect(button)});
         }
     }
     return result;
@@ -962,6 +1029,7 @@ std::vector<Node> alertNodes(const std::shared_ptr<AlertController> &alert, cons
 // back event only after a user-driven pop/dismiss succeeds, never on cancel.
 class GlassLedger::State final : public NavigationControllerDelegate,
                                  public TransitioningDelegate,
+                                 public SheetPresentationController::Delegate,
                                  public std::enable_shared_from_this<State> {
   public:
     State(Event event, PathLookup lookup)
@@ -998,6 +1066,20 @@ class GlassLedger::State final : public NavigationControllerDelegate,
     std::shared_ptr<Screen> current() const {
         auto nav = sheet ? sheet : main;
         return nav ? std::dynamic_pointer_cast<Screen>(nav->topViewController()) : nullptr;
+    }
+
+    bool presentationControllerShouldDismiss(SheetPresentationController &controller) override {
+        if (!sheet || sheet->sheetPresentationController().get() != &controller || pending ||
+            requestedAlert || alert || dismissing)
+            return false;
+        const auto editor = current();
+        if (!editor || editor->pageHeader().has("saving"))
+            return false;
+        if (!editor->pageHeader().has("guard"))
+            return true;
+        // Let the sheet spring back under a single, cancellable draft prompt.
+        send(Node{"back", {}, {}});
+        return false;
     }
 
     // The Android dispatcher owns the decision to finish or reverse. UiUi owns
@@ -1155,6 +1237,8 @@ class GlassLedger::State final : public NavigationControllerDelegate,
                                           handler(prompt.extras[0]));
         alert->addAction(cancel);
         alert->addAction(accept);
+        if (prompt.extras.size() == 5)
+            alert->addAction(AlertAction::create(prompt.extras[4], Style::Destructive, handler(prompt.extras[3])));
         if (!destructive)
             alert->setPreferredAction(accept);
         owner->present(alert, motionAllowed);
@@ -1216,9 +1300,9 @@ class GlassLedger::State final : public NavigationControllerDelegate,
         const bool modal = header.has("modal");
         const bool wantsSheet = usesSheet(header);
         const bool animated = !pending->reduceMotion;
-        // Prevent a sheet drag from skipping the draft confirmation (or a
-        // pending write). The close button still goes through the Kotlin guard.
-        const bool guarded = header.has("saving") || header.has("guard") || (modal && overlay);
+        // Drafts can be dragged, but the presentation delegate vetoes dismissal
+        // until the user chooses. Nested pickers and writes stay pinned.
+        const bool guarded = header.has("saving") || (modal && overlay);
         if (sheet && !wantsSheet) {
             dismissing = true;
             sheet->dismiss(animated);
@@ -1266,6 +1350,7 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             sheet->setAdditionalSafeAreaInsets({12, 0, 0, 0});
             current()->bind(*pending, false, true);
             if (auto presentation = sheet->sheetPresentationController()) {
+                presentation->setDelegate(shared_from_this());
                 // A single-height editor closes with the real navigation item or a swipe.
                 presentation->setDetents({SheetPresentationController::Detent::large()});
                 presentation->setPrefersGrabberVisible(false);

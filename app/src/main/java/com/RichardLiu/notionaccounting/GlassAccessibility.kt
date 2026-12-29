@@ -25,6 +25,47 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
 
     private var activeSurface: Long? = null
 
+    private fun rangeLabel(row: Array<String>, target: String): String? {
+        // The model can advance one frame before the render thread publishes
+        // the new hit regions. Never give February's buttons March's labels.
+        val wheels = "wheels" in row[7]
+        return when (target) {
+            "toggle" -> row[2] + if (wheels) "，显示日历" else "，选择年月"
+            "previous" -> "上月"
+            "next" -> "下月"
+            "year" -> if (wheels) row[3].take(4) + "年" else null
+            "month" -> if (wheels) row[3].takeLast(2).trimStart('0') + "月" else null
+            "today" -> "今天"
+            "yesterday" -> "昨天"
+            "seven" -> "近7天"
+            "thirty" -> "近30天"
+            else -> {
+                if (wheels || !target.startsWith("day:${row[3]}-")) return null
+                val iso = target.removePrefix("day:")
+                val day = iso.takeLast(2).toIntOrNull() ?: return null
+                buildList {
+                    add(row[2] + day + "日")
+                    if (iso == row[4]) add("今天")
+                    if (iso == row[12]) add("开始日")
+                    if (iso == row[13]) add("结束日")
+                    if (iso > row[12] && iso < row[13]) add("期间内")
+                }.joinToString("，")
+            }
+        }
+    }
+
+    private fun Item.wheel(): IntRange? =
+        if (row?.first() != "dateRange") null
+        else when (value) {
+            "year" -> 1900..2200
+            "month" -> 1..12
+            else -> null
+        }
+
+    private fun Item.wheelValue(): Int =
+        if (value == "year") requireNotNull(row)[3].take(4).toInt()
+        else requireNotNull(row)[3].takeLast(2).toInt()
+
     fun changed() {
         val id = bridge.page?.surfaceId
         if (id != activeSurface) {
@@ -61,6 +102,7 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
                     row[0] == "balance" ->
                         "${row[2]}，${row[3]}，收入 ${row[9]}，支出 ${row[10]}，${row[4]}"
                     row[0] == "period" -> if (index in 0..2) "${row[2]}，${row[9 + index]}" else ""
+                    row[0] == "dateRange" -> rangeLabel(row, value) ?: continue
                     "command" in row[7].split(',') ->
                         listOf(row[2], row[4]).filter { it.isNotBlank() }.joinToString("，")
                     row[0] in listOf("direction", "segment", "calendar", "keypad") ->
@@ -82,7 +124,7 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
                 if (
                     key == "tab" ||
                         row?.first() in
-                            listOf("segment", "direction", "calendar", "period", "keypad")
+                            listOf("segment", "direction", "calendar", "period", "keypad", "dateRange")
                 )
                     value
                 else ""
@@ -148,6 +190,18 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
         if (item.key == "tab") node.isSelected = bridge.page?.model?.tab?.toString() == item.value
         if (row != null && kind in listOf("segment", "direction", "calendar"))
             node.isSelected = row[3] == item.value
+        if (kind == "dateRange" && item.value.startsWith("day:")) {
+            val date = item.value.substringAfter(':')
+            node.isSelected = date == row[12] || date == row[13]
+        }
+        item.wheel()?.let { bounds ->
+            val current = item.wheelValue()
+            node.className = "android.widget.NumberPicker"
+            node.isClickable = false
+            node.isScrollable = true
+            if (current > bounds.first) node.addAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            if (current < bounds.last) node.addAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        }
         if (row != null && kind == "line" && "plain" in flags && row[3] == "✓")
             node.isSelected = true
         if (kind == "toggle") {
@@ -173,6 +227,12 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
         read()
         val item = items[id] ?: return false
         return when (action) {
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> {
+                val bounds = item.wheel() ?: return false
+                val next = item.wheelValue() + if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) 1 else -1
+                next in bounds && bridge.dispatch(item.key, "${item.value}:$next", item.bounds)
+            }
             AccessibilityNodeInfo.ACTION_CLICK -> bridge.dispatch(item.key, item.value, item.bounds)
             AccessibilityNodeInfo.ACTION_SET_TEXT -> {
                 if (item.key !in bridge.page?.inputs.orEmpty()) return false

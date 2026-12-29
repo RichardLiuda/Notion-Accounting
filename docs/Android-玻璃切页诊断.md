@@ -2,7 +2,19 @@
 
 适用于 Android 2.2.4 及以上版本。日志只写入 Android Logcat。应用不生成日志文件，也不上传日志。
 
-## 在 Android Studio 调试 2.2.8
+## 在 Android Studio 调试 2.2.9
+
+### 滚动到标题下方
+
+在「设置」上滑，让第一组内容从标题下面经过。标题收小居中，经过导航栏的那部分逐渐模糊。手指停在中间时应能看清下面一行。切去「统计」再回来，位置不应跳动。下拉回顶，检查第一行与初始位置一致，顶部没有残留色块。高对比度下使用实色保护标题。
+
+在原生测试的 `scrollWindow` 中，先检查 UiUi 的 `ScrollEdgeEffectView` 在顶部透明、滚动后可见。内容原点采用 `minimumContentOffset()`，保存的滚动距离是当前位置减去原点。在首次布局时就固定视口原点，才能让导航控制器按实际栏高设置模糊范围。只把模糊开关打开，同时把整个视口裁在栏下面，会让可模糊范围缩为零。
+
+### 日历与关闭弹窗
+
+在 Dev 版打开「统计 → 自选」。翻到下月并点 1 日，检查上方分段控件是否显示新日期。快速反向翻页时，只读出已经落定的日期。日期格随页面移动期间，翻月键和快捷选项仍可用。复现时可以运行 `WindowFlowTest.uiuiCalendarCanReopenAfterCancellationAndKeepsOnlyConfirmedDates`。它会从闰年二月切换到三月，并检查日期更新后再继续测试退出。
+
+选择一个新日期后轻轻下拉，再做一次完整下拉。前者应回弹，后者应显示一个包含三项操作的 UiUi 弹窗。在「继续编辑」后，已选日期和按钮状态应保持一致。不要在日志中输出日期、金额或备注。
 
 ### 预测返回与菜单
 
@@ -31,6 +43,8 @@
 [窗口测试](../app/src/androidTest/java/com/RichardLiu/notionaccounting/WindowFlowTest.kt)使用隔离空账本检查滑动中的图标和文字，回到原位后对比四个标签的像素并点按「添加」。[原生测试](../app/src/main/cpp/tests/LedgerSceneTests.cpp)逐帧检查进入和退出动画的合成路径，另检查侧滑取消、重新返回及静止后复用缓存。
 
 在 Android Studio 选择已启用 UiUi 的测试模拟器，单独运行 `WindowFlowTest.shortBookTabBarRecoversItsPixelsAfterSyncNavigation`。如果日志显示跳过，请确认模拟器具有 Vulkan 驱动并打开了液态玻璃。在 `checkInteractiveBack` 里，`dx` 表示底栏离最终位置还有多远。`ink` 比较同一区域内图标或文字的前景像素数。若位移为零，应先检查手势是否真正进入交互转场。
+
+模拟器忙时，一帧可能长于固定的截图延时。测试会按住手势，在选中的蓝色「记录」图标滑入取样区域的第一帧，检查同一张画面中的「统计」和「添加」。即使动画结束后图标恢复，手势中途缺失的像素也会让测试失败。
 
 ### 选择调试进程
 
