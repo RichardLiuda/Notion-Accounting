@@ -95,6 +95,7 @@ fun AccountSheet(id: String) {
     Editor(
         if (old == null) "添加账户" else "编辑账户",
         f,
+        action = if (!LocalAndroid.current) "保存" else if (old == null) "创建账户" else "保存账户",
         commit = {
             val opening =
                 if (f["opening"].startsWith("-"))
@@ -247,6 +248,7 @@ fun RateSheet(id: String) {
     Editor(
         "$base 报价",
         f,
+        action = if (LocalAndroid.current) "保存汇率" else "保存",
         commit = {
             val rate =
                 Quote(

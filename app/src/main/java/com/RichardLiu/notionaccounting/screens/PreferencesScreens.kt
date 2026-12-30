@@ -1,10 +1,13 @@
 package com.RichardLiu.notionaccounting
 
 import accounting.model.*
+import accounting.ui.categoryHint
 import accounting.ui.categorySymbol
 import accounting.ui.codes
+import accounting.ui.deactivateLabel
 import accounting.ui.network
 import accounting.ui.options
+import accounting.ui.syncStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
@@ -15,8 +18,8 @@ internal val MobileModel.glassSettingDetail: String
     get() =
         when {
             useGlass -> "关闭后使用 Compose 流畅模式"
-            glassUnavailable -> "UiUi 暂时不可用，已切换到 Compose 流畅模式。开启可重试"
-            else -> "当前为 Compose 流畅模式，开启后使用 UiUi"
+            glassUnavailable -> "使用 Compose，开启可重试"
+            else -> "开启后使用 UiUi"
         }
 
 internal fun GlassPage.settingsScreen() {
@@ -28,25 +31,29 @@ internal fun GlassPage.settingsScreen() {
         action = model::setUseGlass,
     )
     group {
-        line("快捷记账", "添加到控制中心", icon = "Plus", tone = "blue") {
+        line("快捷记账", "添加到控制中心", icon = "Plus") {
             model.tileRequest?.invoke()
         }
-        line("付款提醒", model.paymentStatus.summary, icon = "Bell", tone = "orange") {
+        val payment = model.paymentStatus
+        line(
+            "付款提醒",
+            payment.summary,
+            icon = "Bell",
+            tone = if (payment.needsAttention) "orange" else "normal",
+        ) {
             model.open("paymentAlerts", "付款提醒", false)
         }
     }
     if (s.demo) {
-        line("退出示例账本", detail = "示例中的修改将丢弃", icon = "Star", tone = "orange") { s.demoMode(false) }
+        line("退出示例账本", detail = "示例中的修改将丢弃", icon = "Star", plain = true) { s.demoMode(false) }
     } else {
-        val connection =
-            when {
-                s.originalMode -> "原库双向"
-                s.connection != null -> "已连接"
-                s.legacyLink != null -> "旧库只读"
-                s.previousNotion.found -> "发现旧版配置"
-                else -> "本机记账"
-            }
-        line("Notion 同步", connection, icon = "Cloud", tone = "blue") {
+        val sync = s.syncStatus()
+        line(
+            "Notion 同步",
+            sync.text,
+            icon = "Cloud",
+            tone = if (sync.warning) "orange" else "normal",
+        ) {
             s.host.open("sync", "Notion 同步", false)
         }
     }
@@ -55,12 +62,12 @@ internal fun GlassPage.settingsScreen() {
         line("账户", "${b.activeAccounts.size} 个", icon = "Wallet") {
             s.host.open("accounts", "账户", false)
         }
-        line("计划", "${b.plans.size} 个", "周期收入与到账确认", icon = "Calendar") {
-            s.host.open("plans", "计划", false)
+        line("收入计划", if (b.plans.isEmpty()) "" else "${b.plans.size} 个", icon = "Calendar") {
+            s.host.open("plans", "收入计划", false)
         }
         line("账本设置", b.settings.base, icon = "Book") { s.host.open("config", "账本设置", true) }
         line("收支分类", icon = "Bag") { s.host.open("categories", "收支分类", true) }
-        line("最近删除", "${b.deleted.size} 笔", icon = "Trash") {
+        line("最近删除", if (b.deleted.isEmpty()) "" else "${b.deleted.size} 笔", icon = "Trash") {
             s.host.open("deleted", "最近删除", false)
         }
     }
@@ -69,8 +76,8 @@ internal fun GlassPage.settingsScreen() {
         picker("外观", s.appearance.name, Appearance.entries.map { it.name to it.label }) {
             s.chooseTheme(Appearance.valueOf(it))
         }
-        toggle("隐藏金额", s.mask, "浏览时隐藏金额，编辑时仍显示") { if (s.mask != it) s.toggleMask() }
-        if (!s.demo) toggle("到期提醒", s.reminders, "使用系统通知，不显示金额") { s.setAlerts(it) }
+        toggle("隐藏金额", s.mask, "编辑时仍显示金额") { if (s.mask != it) s.toggleMask() }
+        if (!s.demo) toggle("到期提醒", s.reminders, "通知中不显示金额") { s.setAlerts(it) }
     }
     if (!s.demo) {
         section("本地备份")
@@ -80,11 +87,10 @@ internal fun GlassPage.settingsScreen() {
             if (s.rollbackAvailable) line("上次替换前的账本", icon = "Clock") { s.previous() }
         }
         hint("备份含账目和计划，不包含连接令牌。文件未加密，请保存在可信位置。")
-        line("体验示例账本", detail = "仅在本机练习，不上传到 Notion", icon = "Star", tone = "orange") {
+        line("体验示例账本", detail = "仅在本机使用，不上传到 Notion", icon = "Star") {
             confirm("打开示例账本？", "将暂时切换到示例，未保存的表单草稿会清空。", "打开") { s.demoMode(true) }
         }
     }
-    hint("Notion Accounting")
 }
 
 internal fun GlassPage.configurationScreen() {
@@ -124,7 +130,7 @@ internal fun GlassPage.configurationScreen() {
     )
     if (converting && !s.demo) hint("新账本需重新绑定空模板，原 Notion 库保持不变。", "orange")
     if (s.busy) hint(s.progress)
-    commitButton(if (converting) "预览" else "保存", enabled = !s.busy) {
+    commitButton(if (converting) "预览换算结果" else "保存设置", enabled = !s.busy) {
         val next =
             original.copy(base = f["base"], zone = f["zone"], weekStartsMonday = f.flag("monday"))
         require(b.settings == original) { "账本设置有改动，请重新打开" }
@@ -144,7 +150,7 @@ internal fun GlassPage.configurationScreen() {
             }
         } else if (s.demo) confirmConversion(b, next, b.reprice(next.base), f)
         else
-            s.network("正在计算本位币变更") {
+            s.network("正在计算本位币变更", notion = false) {
                 val calculation = withContext(Dispatchers.Default) { b.reprice(next.base) }
                 if (
                     model.modal?.route == "config" &&
@@ -177,7 +183,7 @@ private fun GlassPage.confirmConversion(
             )
         if (s.demo) s.save(after = f::discard) { adjusted() }
         else
-            s.network("正在另存账本") {
+            s.network("正在另存账本", notion = false) {
                 val book = withContext(Dispatchers.Default) { adjusted() }
                 s.replaceBook(book, expected = before)
                 f.discard()
@@ -192,19 +198,35 @@ internal fun GlassPage.categoriesScreen() {
     val text = state["tag"].orEmpty()
     val settings = s.current.settings
     val tags = if (income) settings.incomeTags else settings.expenseTags
-    fun save(values: List<String>) {
+    val selected = state["deactivate"]?.takeIf { it in tags && tags.size > 1 }
+    fun cancel() {
+        state.remove("deactivate")
+    }
+    fun save(values: List<String>, added: Boolean) {
         val next =
             if (income) settings.copy(incomeTags = values) else settings.copy(expenseTags = values)
-        s.save(close = false, after = { state.remove("tag") }) {
+        s.save(
+            close = false,
+            after = {
+                if (added) state.remove("tag")
+                cancel()
+            },
+        ) {
             require(it.settings == settings) { "分类已有变化" }
             it.edit(next)
         }
     }
-    segment(listOf("支出", "收入"), if (income) 1 else 0) { state["income"] = (it == 1).toString() }
+    segment(listOf("支出", "收入"), if (income) 1 else 0) {
+        cancel()
+        state["income"] = (it == 1).toString()
+    }
     group {
-        input("新分类", text, "输入新分类") { state["tag"] = it }
+        input("新分类", text, "例如 咖啡", enabled = !s.saving) {
+            cancel()
+            state["tag"] = it
+        }
         line(
-            "添加",
+            "添加分类",
             icon = "Plus",
             tone = "blue",
             plain = true,
@@ -213,24 +235,32 @@ internal fun GlassPage.categoriesScreen() {
             val latest = state["tag"].orEmpty().trim()
             require(latest.isNotBlank() && latest !in tags) { "请使用新的分类名称" }
             require(latest.length <= 30) { "分类名称请控制在 30 字内" }
-            save(tags + latest)
+            save(tags + latest, added = true)
         }
     }
-    hint("停用分类后会保留原流水。添加同名分类即可重新启用。")
+    hint(categoryHint(tags.size, selected))
     paged(tags, "tags:$income") { rows ->
         group {
             for (tag in rows) {
                 line(
                     tag,
-                    "停用",
+                    if (tag == selected) "取消选择" else "",
                     icon = categorySymbol(tag).name,
+                    tone = if (tag == selected) "blue" else "normal",
                     plain = true,
-                    enabled = !s.saving,
+                    entryIcon = true,
+                    enabled = !s.saving && tags.size > 1,
                 ) {
-                    require(tags.size > 1) { "每种类型至少保留一个分类" }
-                    confirm("停用「$tag」？", "原流水仍会保留这个分类。", "停用", danger = true) { save(tags - tag) }
+                    if (state["deactivate"] == tag) cancel() else state["deactivate"] = tag
                 }
             }
+        }
+    }
+    if (selected != null) {
+        onBack(::cancel)
+        sticky(deactivateLabel(selected), tone = "danger", enabled = !s.saving) {
+            if (selected == state["deactivate"] && (state["income"] == "true") == income)
+                save(tags - selected, added = false)
         }
     }
 }
@@ -262,7 +292,7 @@ internal fun GlassPage.restoreScreen() {
     }
     hint("将替换本机的 ${s.current.entries.size} 笔流水并断开原连接。当前账本会保留一份本机回退副本。", "orange")
     sticky("用此备份替换本机账本", tone = "danger", enabled = !s.busy && !s.saving) {
-        confirm("确认替换本机账本？", "不会更改 Notion 中已有的数据。", "替换", danger = true) {
+        confirm("确认替换本机账本？", "不会更改 Notion 中已有的数据。", "替换本机账本", danger = true) {
             require(s.preview === b) { "备份已变化，请重新选择" }
             s.restore()
         }

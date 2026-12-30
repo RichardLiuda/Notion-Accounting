@@ -75,7 +75,7 @@ fun BalanceCard(
 }
 
 @Composable
-fun TotalsCard(totals: Totals, title: String = "本月结余") {
+fun TotalsCard(totals: Totals, title: String = "本月结余", showExclusions: Boolean = true) {
     val code = app.current.settings.base
     val partial = totals.missing > 0
     BalanceCard(
@@ -85,5 +85,5 @@ fun TotalsCard(totals: Totals, title: String = "本月结余") {
         "收入" to Money.text(totals.income, code),
         "支出" to Money.text(totals.expense, code),
     )
-    if (partial) Hint("还有 ${totals.missing} 笔缺少汇率，暂未计入以上金额。", palette.orange)
+    if (partial && showExclusions) Hint("还有 ${totals.missing} 笔缺少汇率，暂未计入以上金额。", palette.orange)
 }

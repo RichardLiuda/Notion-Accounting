@@ -52,10 +52,7 @@ internal class GlassPresenter(val model: MobileModel, private val tile: TileEntr
                     hint("原文件已保留，请检查可用空间。")
                     action("重试") { session.load() }
                 }
-                session.book == null -> {
-                    title = "Notion Accounting"
-                    hint("正在打开本地账本")
-                }
+                loading -> loadingRows()
                 overlay != null -> overlay(overlay)
                 tile != null -> tileScreen(tile)
                 route == "quick" -> quickScreen()

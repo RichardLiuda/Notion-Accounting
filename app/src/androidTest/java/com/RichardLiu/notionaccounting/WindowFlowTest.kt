@@ -3,6 +3,8 @@ package com.RichardLiu.notionaccounting
 import accounting.model.Direction
 import accounting.model.Range
 import accounting.model.importLegacy
+import accounting.storage.LedgerDatabase
+import accounting.storage.Store
 import accounting.ui.span
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
@@ -20,9 +22,15 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.room.Room
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.datetime.LocalDate
 import me.ktiays.uiui.UiUiHostView
 import org.junit.Assert.*
@@ -229,6 +237,229 @@ class WindowFlowTest {
             pointer(down, MotionEvent.ACTION_CANCEL, width * .77f, y)
         }
         await("返回", true)
+    }
+
+    @Test
+    fun coldReadShowsOnlyInertPlaceholdersUntilTheRealBookIsReady() {
+        // Gate only this in-memory database. No production delay, network or device data.
+        val gate = CountDownLatch(1)
+        val executor = Executors.newSingleThreadExecutor()
+        executor.execute { gate.await(30, TimeUnit.SECONDS) }
+        val dispatcher = executor.asCoroutineDispatcher()
+        val db =
+            Room.inMemoryDatabaseBuilder<LedgerDatabase>(runner.targetContext)
+                .setDriver(BundledSQLiteDriver())
+                .setQueryCoroutineContext(dispatcher)
+                .build()
+        try {
+            WindowTestActivity.fixture = Store(db) to { _: String -> error("Unexpected network") }
+            ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+                try {
+                    for ((index, title) in listOf("添加交易", "统计", "记录", "设置", "添加交易").withIndex()) {
+                        scenario.onActivity { activity ->
+                            val vm = activity.model
+                            if (index != 0) vm.select(index % 4)
+                            val page = vm.presenter.render()
+                            assertTrue(page.loading)
+                            assertTrue(page.events.isEmpty() && page.inputs.isEmpty())
+                            assertTrue(page.rows.all { "skeleton" in it[7] && "tap" !in it[7] })
+                            assertEquals(index % 4 == 0, page.rows.any { it[0] == "sticky" })
+                        }
+                        waitFor("loading state on $title") {
+                            val root = automation.rootInActiveWindow
+                            find(root, LOADING_LEDGER, false) != null ||
+                                find(root, "$title，$LOADING_LEDGER", false) != null
+                        }
+                        assertNull(find(automation.rootInActiveWindow, "记一笔支出", false))
+                        assertNull(find(automation.rootInActiveWindow, "全部明细", true))
+                        noCaptureError()
+                    }
+                } finally {
+                    gate.countDown()
+                }
+                await("记一笔支出")
+                assertNull(find(automation.rootInActiveWindow, LOADING_LEDGER, false))
+                tap("收入")
+                await("记一笔收入")
+                scenario.onActivity {
+                    assertFalse(it.model.session.quick.expense)
+                    assertTrue(it.model.session.current.entries.isEmpty())
+                }
+            }
+        } finally {
+            WindowTestActivity.fixture = null
+            gate.countDown()
+            db.close()
+            dispatcher.close()
+        }
+    }
+
+    @Test
+    fun composeDraftBackAndCloseShowOnePromptAboveTheSameEditor() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            scenario.onActivity { it.model.setUseGlass(false) }
+            waitFor("Compose renderer") {
+                var ready = false
+                scenario.onActivity { ready = !it.window.decorView.nativeSurface() }
+                ready
+            }
+            scenario.onActivity {
+                it.model.session.quick.apply {
+                    amount = "17.20"
+                    details()
+                }
+            }
+            await("记录支出")
+            await("取消", true)
+            SystemClock.sleep(450)
+            tap("取消")
+            await("保留这次输入？")
+            tap("继续编辑")
+            await("记录支出")
+            // The IME, if open on this OS, consumes the first key. Never accept a lost sheet.
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            SystemClock.sleep(450)
+            if (find(automation.rootInActiveWindow, "记录支出", true) != null)
+                runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("保留这次输入？")
+            scenario.onActivity { assertEquals("add", it.model.modal?.route) }
+            tap("保留草稿")
+            await("记一笔支出")
+            scenario.onActivity {
+                assertEquals("17.20", it.model.session.drafts["add"]?.get("amount"))
+                assertTrue(it.model.session.current.entries.isEmpty())
+                assertNull(it.model.modal)
+            }
+        }
+    }
+
+    @Test
+    fun composeFilterAndReceiptHaveOneSubmitAtTheBottom() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            scenario.onActivity { it.model.setUseGlass(false) }
+            waitFor("Compose renderer") {
+                var ready = false
+                scenario.onActivity { ready = !it.window.decorView.nativeSurface() }
+                ready
+            }
+            scenario.onActivity {
+                it.model.session.demoMode(true)
+                it.model.select(2)
+            }
+            await("每月工资待确认")
+            SystemClock.sleep(500)
+            val dueRow = await("每月工资待确认")
+            fun returnedToUnfilteredLedger() {
+                waitFor("return to original ledger") {
+                    var ready = false
+                    scenario.onActivity {
+                        val vm = it.model
+                        ready =
+                            vm.modal == null &&
+                                vm.tab == 2 &&
+                                vm.stack.isEmpty() &&
+                                !vm.session.search.active
+                    }
+                    ready
+                }
+            }
+            fun onlySubmit(label: String) {
+                await(label, true)
+                SystemClock.sleep(500)
+                val root = automation.rootInActiveWindow
+                assertFalse(root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.isEditable == true)
+                // Compose exposes virtual nodes. The platform text search can skip that subtree.
+                fun matches(node: AccessibilityNodeInfo?): Int {
+                    node ?: return 0
+                    if (
+                        node.isVisibleToUser &&
+                            (node.text?.toString() == label ||
+                                node.contentDescription?.toString() == label)
+                    )
+                        return 1
+                    return (0 until node.childCount).sumOf { matches(node.getChild(it)) }
+                }
+                assertEquals("expected a single $label", 1, matches(root))
+                val rect = await(label, true)
+                val bounds = Rect()
+                root.getBoundsInScreen(bounds)
+                assertTrue(rect.centerY() > bounds.bottom - bounds.height() / 4)
+            }
+            tap("筛选流水")
+            onlySubmit("显示 8 笔流水")
+            assertNull(find(automation.rootInActiveWindow, "应用筛选", true))
+            tap("显示 8 笔流水")
+            returnedToUnfilteredLedger()
+            // The sheet leaves in its own window. The previous hit area must work again
+            // without a second tap, a scroll or a new accessibility tree.
+            SystemClock.sleep(600)
+            tap(dueRow)
+            onlySubmit("确认到账")
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            returnedToUnfilteredLedger()
+            scenario.onActivity {
+                assertEquals(8, it.model.session.current.entries.size)
+                assertNull(it.model.modal)
+            }
+        }
+    }
+
+    @Test
+    fun reportDetailsOpenFromTheBlankSpaceInTheRow() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            tap("统计")
+            await("全部明细")
+            SystemClock.sleep(500)
+            val row = await("全部明细")
+            val x = (runner.targetContext.resources.displayMetrics.widthPixels * .62f).toInt()
+            tap(Rect(x - 1, row.centerY() - 1, x + 1, row.centerY() + 1))
+            await("期间明细")
+            scenario.onActivity { assertEquals("reportList/all", it.model.stack.single().route) }
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("全部明细")
+        }
+    }
+
+    @Test
+    fun categoryManagementCancelsInPlaceAndNeverDisablesOnFirstTap() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            scenario.onActivity { it.model.open("categories", "收支分类", true) }
+            await("吃饭")
+            SystemClock.sleep(450)
+            scenario.onActivity {
+                assertFalse(
+                    "Browsing categories must not summon the keyboard",
+                    ViewCompat.getRootWindowInsets(it.window.decorView)
+                        ?.isVisible(WindowInsetsCompat.Type.ime()) == true,
+                )
+            }
+            tap("吃饭")
+            await("停用「吃饭」", true)
+            scenario.onActivity {
+                assertTrue("吃饭" in it.model.session.current.settings.expenseTags)
+                assertFalse(it.model.presenter.render().overlayVisible)
+            }
+            runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            waitFor("cancel selection without dismissing category sheet") {
+                find(automation.rootInActiveWindow, "停用「吃饭」", true) == null &&
+                    find(automation.rootInActiveWindow, "吃饭", true) != null
+            }
+            tap("吃饭")
+            tap("停用「吃饭」")
+            waitFor("save only after confirmation") {
+                var saved = false
+                scenario.onActivity {
+                    val session = it.model.session
+                    saved = !session.saving && "吃饭" !in session.current.settings.expenseTags
+                }
+                saved
+            }
+            scenario.onActivity { assertEquals("categories", it.model.modal?.route) }
+        }
     }
 
     @Test
@@ -471,17 +702,17 @@ class WindowFlowTest {
             await("开始日  2月20日", true)
             tap("2024年2月19日")
             await("结束日不能早于开始日")
-            assertNull(find(automation.rootInActiveWindow, "应用", true))
+            assertNull(find(automation.rootInActiveWindow, "应用日期范围", true))
             tap("下月")
             tap("2024年3月1日")
             await("结束日  3月1日", true)
-            await("应用", true)
+            await("应用日期范围", true)
             tap("关闭")
             tap("继续编辑")
             await("2024年3月1日", true)
             scenario.onActivity { assertNull(it.model.session.customSpan) }
             noCaptureError()
-            tap("应用")
+            tap("应用日期范围")
             await("自选期间", true, clickable = true)
             scenario.onActivity {
                 val span = requireNotNull(it.model.session.customSpan)
@@ -520,7 +751,7 @@ class WindowFlowTest {
             assertFalse(Rect.intersects(cancel, keep))
             assertFalse(Rect.intersects(discard, keep))
             assertFalse(Rect.intersects(cancel, discard))
-            assertNull(find(automation.rootInActiveWindow, "保存", true))
+            assertNull(find(automation.rootInActiveWindow, "记录支出", true))
             scenario.onActivity {
                 assertEquals("add", it.model.modal?.route)
                 assertTrue(it.model.stack.isEmpty())
@@ -635,7 +866,7 @@ class WindowFlowTest {
             org.junit.Assume.assumeTrue("Requires UiUi content transitions", native)
             seedLargeReport(scenario)
             tap("统计")
-            await("期间明细")
+            await("全部明细", true)
             val ranges = listOf(Range.DAY, Range.WEEK, Range.MONTH, Range.YEAR)
             val periods = ranges.map { await(it.label, true, true) }
             val records = await("记录", true, true)
@@ -670,7 +901,7 @@ class WindowFlowTest {
                 tap(expense)
             }
             tap(income)
-            await("这个期间还没有已折算收入。")
+            await("本期暂无收入")
             tap(expense)
             await("支出趋势")
             // Leave while the lower blocks are still moving and restore the cached tab.
@@ -678,7 +909,7 @@ class WindowFlowTest {
             tap(records)
             await("搜索流水", true)
             tap("统计")
-            await("期间明细")
+            await("全部明细", true)
             var day = ""
             scenario.onActivity {
                 assertEquals(Range.DAY, it.model.session.range)
@@ -718,7 +949,7 @@ class WindowFlowTest {
                 SystemClock.sleep(1100)
             }
             repeat(rounds) {
-                visit("统计", if (native) "期间明细" else "全部明细", 1)
+                visit("统计", "全部明细", 1)
                 visit("记录", "搜索流水", 2)
                 visit("设置", "液态玻璃", 3)
                 visit("添加", "记一笔支出", 0)

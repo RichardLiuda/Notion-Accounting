@@ -16,9 +16,25 @@ import kotlinx.datetime.*
 
 fun LedgerSession.span() = period(reportDate, range, current.settings.weekStartsMonday, customSpan)
 
+val Range.currentPeriodLabel: String
+    get() =
+        when (this) {
+            Range.DAY -> "今天"
+            Range.WEEK -> "本周"
+            Range.MONTH -> "本月"
+            Range.YEAR -> "今年"
+            Range.CUSTOM -> "自选期间"
+        }
+
+fun Totals.emptyBreakdown(income: Boolean): String {
+    val direction = if (income) "收入" else "支出"
+    return if (missing > 0 || (income && pending > 0)) "本期暂无已计入的$direction" else "本期暂无$direction"
+}
+
 @Composable
 fun StatisticsPage() {
     val s = app
+    val android = LocalAndroid.current
     val b = s.current
     val span = s.span()
     val type = s.range
@@ -51,10 +67,12 @@ fun StatisticsPage() {
                     next = { s.reportDate = s.reportDate.step(type, 1) },
                     reset = { s.reportDate = s.day },
                 ) {
-                    TextAction("今天") { s.reportDate = s.day }
+                    TextAction(if (android) type.currentPeriodLabel else "今天") {
+                        s.reportDate = s.day
+                    }
                 }
-            TotalsCard(totals, "期间结余")
-            if (pending.isNotEmpty() || missing.isNotEmpty()) {
+            TotalsCard(totals, "期间结余", showExclusions = !android)
+            if (android || pending.isNotEmpty() || missing.isNotEmpty()) {
                 Gap()
                 Panel {
                     if (pending.isNotEmpty())
@@ -67,6 +85,7 @@ fun StatisticsPage() {
                         ) {
                             s.host.open("reportList/pending", "待到账", false)
                         }
+                    if (android && pending.isNotEmpty()) Rule(58)
                     if (missing.isNotEmpty())
                         Line(
                             "待折算",
@@ -77,15 +96,38 @@ fun StatisticsPage() {
                         ) {
                             s.host.open("reportList/missing", "待折算", false)
                         }
+                    if (android) {
+                        if (missing.isNotEmpty()) Rule(58)
+                        Line(
+                            "全部明细",
+                            "${rows.size} 笔",
+                            icon = Symbol.Book,
+                            accent = palette.violet,
+                        ) {
+                            s.host.open("reportList/all", "期间明细", false)
+                        }
+                    }
                 }
             }
-            Section("收支概览", "全部明细") { s.host.open("reportList/all", "期间明细", false) }
+            if (android) {
+                Gap(14)
+                Segment(listOf("支出", "收入"), if (s.incomeChart) 1 else 0) {
+                    s.incomeChart = it == 1
+                }
+                Gap(14)
+            } else Section("收支概览", "全部明细") { s.host.open("reportList/all", "期间明细", false) }
+            if (android && stats.isEmpty()) {
+                Hint(totals.emptyBreakdown(s.incomeChart))
+                return@item
+            }
             Panel {
                 Column(Modifier.fillMaxWidth().padding(15.dp)) {
-                    Segment(listOf("收入", "支出"), if (s.incomeChart) 0 else 1) {
-                        s.incomeChart = it == 0
+                    if (!android) {
+                        Segment(listOf("收入", "支出"), if (s.incomeChart) 0 else 1) {
+                            s.incomeChart = it == 0
+                        }
+                        Gap(16)
                     }
-                    Gap(16)
                     if (stats.isEmpty()) {
                         Hint(if (s.incomeChart) "这个期间还没有已折算收入。" else "这个期间还没有已折算支出。")
                     } else {
@@ -104,7 +146,8 @@ fun StatisticsPage() {
                                     .padding(vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Badge(categorySymbol(label), color, 36)
+                                if (android) EntryIcon(categorySymbol(label))
+                                else Badge(categorySymbol(label), color, 36)
                                 Space()
                                 Column(Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -180,7 +223,7 @@ fun StatisticsPage() {
                     )
                 }
             }
-        if (rows.isEmpty())
+        if (rows.isEmpty() && !android)
             item {
                 Gap()
                 Hint("试试其他期间，或轻点右上角的加号记一笔。")
@@ -230,7 +273,22 @@ private fun Trend(span: Span, rows: List<Entry>, income: Boolean) {
         val t = if (monthly) "${date.year}年${date.month.number}月" else date.chineseDay()
         s.host.open((if (monthly) "reportMonth/" else "reportDay/") + date.toString(), t, false)
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    val android = LocalAndroid.current
+    val detailLabel = if (android && monthly) "查看选中月份的明细" else "查看选中日期的明细"
+    Row(
+        Modifier.fillMaxWidth()
+            .then(
+                if (android)
+                    Modifier.heightIn(min = 48.dp).clickable(
+                        role = Role.Button,
+                        onClickLabel = detailLabel,
+                    ) {
+                        details(highlight.first)
+                    }
+                else Modifier
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Label(label, 15, palette.secondary, modifier = Modifier.weight(1f))
         Label(
             if (s.mask) "••••••" else Money.text(highlight.second, b.settings.base),
@@ -239,7 +297,10 @@ private fun Trend(span: Span, rows: List<Entry>, income: Boolean) {
             semi,
             numeric = true,
         )
-        Round(Symbol.Right, "查看选中日期的明细", size = 17) { details(highlight.first) }
+        if (android) {
+            Space(8)
+            IconLine(Symbol.Right, palette.secondary, 16, 2f)
+        } else Round(Symbol.Right, detailLabel, size = 17) { details(highlight.first) }
     }
     if (steps > 1 && !s.mask) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -338,7 +399,7 @@ fun RangeSheet() {
     Editor(
         "自选期间",
         f,
-        "应用",
+        if (LocalAndroid.current) "应用日期范围" else "应用",
         commit = {
             val a = LocalDate.parse(f["start"])
             val b = LocalDate.parse(f["end"])

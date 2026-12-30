@@ -293,6 +293,8 @@ struct Cell {
 class ControlArea final : public View {
   public:
     static bool supports(const Row &r) {
+        if (r.has("skeleton"))
+            return false;
         return r.kind == "toggle" || r.kind == "action" || r.kind == "sticky" ||
                (r.kind == "period" && r.extras.size() == 3) || (r.kind == "balance" && r.extras.size() == 2);
     }
@@ -852,7 +854,12 @@ inline void line(const ViewPtr &parent, const Style &s, const Row &r, const Cell
     const auto titleColor = r.value.empty() && r.icon.empty() ? ink : s.primary();
     const double span = std::max(1., w - m.leading - m.trailing);
     const double center = m.height / 2;
-    if (!r.icon.empty()) {
+    if (r.has("entryIcon") && !r.icon.empty()) {
+        // Preserve the settings icon column and tap area, but let the amount carry the direction.
+        const auto symbol = r.tone == "orange" ? ink : s.secondary();
+        block(control, {16, center - 15, 30, 30}, symbol.withAlphaComponent(s.dark ? .17 : .09), 15);
+        glyph(s, control, r.icon, {21, center - 10, 20, 20}, s.contrast ? s.primary() : symbol);
+    } else if (!r.icon.empty()) {
         auto tile = r.tone == "green"                       ? Color(.11, .67, .32)
                     : r.tone == "orange"                    ? Color(.99, .52, .035)
                     : r.tone == "red" || r.tone == "danger" ? Color(.95, .23, .22)
@@ -901,7 +908,7 @@ inline void line(const ViewPtr &parent, const Style &s, const Row &r, const Cell
             sw->setOn(r.index() == 1, reuse && !s.reduced);
         sw->setEnabled(!r.has("disabled"));
     } else if (!r.value.empty()) {
-        const auto valueColor = r.tone == "normal" ? s.secondary() : ink;
+        const auto valueColor = r.tone == "normal" && !r.has("entryIcon") ? s.secondary() : ink;
         const Rect frame = m.stacked ? Rect{m.leading, y + 3, span, m.valueHeight}
                                      : Rect{w - m.trailing - m.valueWidth, 0, m.valueWidth + 1, m.height};
         label(control, r.value, frame, s.type(16), valueColor, FontWeight::Regular,
@@ -925,8 +932,38 @@ inline void line(const ViewPtr &parent, const Style &s, const Row &r, const Cell
     targets.push_back({r.key, {}, control});
 }
 
+// Never mount buttons, accessibility targets, or animated glass for a loading placeholder.
+inline void skeleton(const ViewPtr &parent, const Style &s, const Row &r, double w, double h) {
+    const auto fill = s.primary().withAlphaComponent(s.contrast ? .22 : s.dark ? .13 : .075);
+    auto bar = [&](double x, double y, double width, double height) {
+        block(parent, {x, y, width, height}, fill, std::min(8., height / 2));
+    };
+    if (r.kind == "direction" || r.kind == "segment") {
+        block(parent, {0, 0, w, h}, fill, h / 2);
+    } else if (r.has("amount")) {
+        bar(w * .39, h * .15, w * .22, 12);
+        bar(w * .32, h * .43, w * .36, h * .34);
+    } else if (r.kind == "period") {
+        block(parent, {0, 0, w * .53, h}, fill, h / 2);
+        block(parent, {w * .8, 0, w * .2, h}, fill, h / 2);
+    } else if (r.kind == "balance") {
+        bar(20, 20, w * .26, 12);
+        bar(20, h * .32, w * .45, 29);
+        bar(20, h - 44, w * .28, 18);
+        bar(w * .55, h - 44, w * .28, 18);
+    } else if (r.kind == "keypad") {
+        for (int i = 0; i < 4; ++i)
+            bar(0, i * 52 + 2, w, 42);
+    } else if (r.kind != "sticky") {
+        bar(17, (h - 14) / 2, w * .19, 14);
+        bar(w * .72, (h - 14) / 2, w * .28 - 17, 14);
+    }
+}
+
 inline void build(const ViewPtr &parent, const Style &s, const Row &r, const Cell &m, double w,
                   std::vector<Target> &targets, bool focused) {
+    if (r.has("skeleton"))
+        return skeleton(parent, s, r, w, m.height);
     if (r.kind == "keypad" && r.extras.size() == 12)
         return keypad(parent, s, r, w, m.height, targets);
     if (r.kind == "input" || r.kind == "category" || r.kind == "readout")

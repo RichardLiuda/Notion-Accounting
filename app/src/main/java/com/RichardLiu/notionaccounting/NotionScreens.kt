@@ -29,7 +29,7 @@ internal fun GlassPage.notionScreen(route: String): Boolean {
 }
 
 internal fun GlassPage.progress() {
-    if (s.busy) hint(s.progress, "blue")
+    if (s.busy) hint(s.progress)
     if (s.lastError.isNotBlank()) hint(s.lastError, "red")
 }
 
@@ -64,16 +64,15 @@ private fun GlassPage.syncScreen() {
                 detail =
                     when {
                         history != null -> "已连接 ${history.sources.size} 个明细库"
-                        previous.found -> "已检测到本机旧版配置，轻点核对"
-                        else -> "可粘贴账本首页链接，或用令牌查找原库"
+                        previous.found -> "已找到本机旧版配置"
+                        else -> "粘贴账本链接或用令牌查找"
                     },
                 icon = "Folder",
-                tone = "orange",
             ) {
                 s.host.open("connect/legacy", "旧库检查", true)
             }
             if (book.legacy.isNotEmpty())
-                line("待核对", "${book.legacy.size} 笔", icon = "Clock") {
+                line("待核对", "${book.legacy.size} 笔", icon = "Clock", tone = "orange") {
                     s.host.open("legacyReview", "旧账核对", true)
                 }
             if (history != null || previous.sealed)
@@ -86,14 +85,14 @@ private fun GlassPage.syncScreen() {
                     disconnect(true)
                 }
         }
-        hint(if (ledger == null) "接入后默认只读。启用原库双向同步前，新记的流水留在本机。" else "现有原库只读。要切换为原库双向同步，请先断开新版模板。")
-        section("新版账本")
+        hint(legacyScope(ledger != null))
+        section("新版模板")
         if (ledger == null) {
             group {
                 line("创建新账本模板", detail = "在已授权的空白页面中创建", icon = "Plus", tone = "blue") {
                     s.host.open("connect/new", "创建模板", true)
                 }
-                line("连接已有模板", detail = "同步其他设备上的账本", icon = "Link", tone = "green") {
+                line("连接已有模板", detail = "接入其他设备的账本或空模板", icon = "Link") {
                     s.host.open("connect/join", "连接模板", true)
                 }
             }
@@ -111,7 +110,6 @@ private fun GlassPage.syncScreen() {
                     ledger.book.take(8),
                     last?.let { "上次同步 ${it.date} ${it.time.toString().take(5)}" } ?: "等待首次同步",
                     "Cloud",
-                    "green",
                 )
                 line("本机流水", "${book.entries.size} 笔")
                 line("待上传", "${book.unsent} 条")
@@ -246,7 +244,7 @@ private fun GlassPage.recoverScreen() {
             line("查找已授权的旧库", icon = "Search", tone = "blue", enabled = form.hasToken) {
                 form.search()
             }
-        hint("若只找到一个明细库，请检查原始支出和收入库是否都已向这个连接授权。")
+        if (form.sources.size == 1) hint("只找到一个明细库，请检查另一张表的连接权限。")
         sticky(
             if (search) "查找已授权的旧库" else "只读检查",
             enabled = form.hasToken && (form.sources.isEmpty() || form.selected.isNotEmpty()),
@@ -362,7 +360,7 @@ private fun GlassPage.templateScreen(create: Boolean) {
                     form.target.isNotBlank() &&
                     (form.sources.size < 2 || form.source.isNotBlank()),
         ) {
-            if (new) confirm("创建新版账本？", "将在此页面添加一个独立数据库及视图。", "创建") { inspect() } else inspect()
+            if (new) confirm("创建新版账本？", "将在此页面添加一个独立数据库及视图。", "创建模板") { inspect() } else inspect()
         }
     } else {
         val remote = snapshot.remote
@@ -383,7 +381,7 @@ private fun GlassPage.templateScreen(create: Boolean) {
         if (replace) hint("加入此账本将替换本机数据。保留一份本机回退副本，建议先导出备份。", "orange")
         action("重新检查", "secondary") { form.invalidate() }
         sticky(if (replace) "加入并替换本机账本" else "确认启用同步") {
-            if (replace) confirm("替换本机账本？", "现有本机账本将存入上一次回退副本。", "替换", true) { enable() }
+            if (replace) confirm("替换本机账本？", "现有本机账本将存入上一次回退副本。", "替换本机账本", true) { enable() }
             else enable()
         }
     }

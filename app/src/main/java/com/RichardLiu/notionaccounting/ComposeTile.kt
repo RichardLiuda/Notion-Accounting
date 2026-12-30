@@ -81,12 +81,12 @@ internal fun ComposeTile(session: LedgerSession, entry: TileEntry) {
                 }
             }
             if (book == null) {
-                Spacer(Modifier.weight(1f))
                 if (session.failure) {
+                    Spacer(Modifier.weight(1f))
                     Label("无法打开账本，原文件已保留。", color = palette.secondary)
                     TextAction("重试") { session.load() }
-                } else Label("正在打开本地账本", color = palette.secondary)
-                Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.weight(1f))
+                } else LedgerLoading("quickTile")
                 return@Column
             }
             val form = entry.form

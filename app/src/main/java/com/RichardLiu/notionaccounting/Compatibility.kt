@@ -75,7 +75,14 @@ private fun GlassSetting(model: MobileModel) {
     Panel {
         Line("快捷记账", "添加到控制中心", icon = Symbol.Plus) { model.tileRequest?.invoke() }
         Rule(58)
-        Line("付款提醒", model.paymentStatus.summary, icon = Symbol.Bell, accent = palette.orange) {
+        val status = model.paymentStatus
+        Line(
+            "付款提醒",
+            status.summary,
+            icon = Symbol.Bell,
+            accent = if (status.needsAttention) palette.orange else palette.blue,
+            valueColor = if (status.needsAttention) palette.orange else palette.secondary,
+        ) {
             model.open("paymentAlerts", "付款提醒", false)
         }
     }
@@ -223,7 +230,9 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
                             .semantics { heading() },
                     lines = 2,
                 )
-                if (item.route == Pages.QUICK) {
+                if (vm.session.book == null) {
+                    Spacer(Modifier.height(44.dp))
+                } else if (item.route == Pages.QUICK) {
                     Row(
                         Modifier.shadow(2.dp, CircleShape).background(colors.paper),
                         verticalAlignment = Alignment.CenterVertically,
@@ -231,8 +240,8 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
                         Round(Symbol.Wallet, "账户与转账", colors.text, size = 22) {
                             vm.open(Pages.ACCOUNTS, "账户", false)
                         }
-                        Round(Symbol.Calendar, "计划", colors.text, size = 22) {
-                            vm.open(Pages.PLANS, "计划", false)
+                        Round(Symbol.Calendar, "收入计划", colors.text, size = 22) {
+                            vm.open(Pages.PLANS, "收入计划", false)
                         }
                     }
                 } else if (item.route == Pages.REPORT || item.route == Pages.BOOK) {
@@ -248,7 +257,8 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
                             else 0.dp
                     )
             ) {
-                if (item.route == "paymentAlerts") PaymentAlertsPage(vm)
+                if (vm.session.book == null && !vm.session.failure) LedgerLoading(item.route)
+                else if (item.route == "paymentAlerts") PaymentAlertsPage(vm)
                 else LedgerContent(item.route, messages = active == null) { GlassSetting(vm) }
             }
         }
@@ -388,10 +398,19 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
             contentWindowInsets = { WindowInsets.navigationBars },
         ) {
             val bounds = Modifier.fillMaxHeight(.94f).fillMaxWidth()
-            // Older Android windows can focus a prefilled field as the dialog appears.
-            // Keep the status rows visible until the user actually chooses an input.
+            // Android 8 can auto-focus the first editable field, even when empty. On
+            // read-first sheets this obscures the list and consumes the first Back.
+            val readFirst =
+                when (sheet.route.substringBefore('/')) {
+                    "connect",
+                    "categories",
+                    "legacyReview",
+                    "filter",
+                    "receive" -> true
+                    else -> false
+                }
             val content =
-                if (connection) {
+                if (readFirst) {
                     val start = remember(sheet) { FocusRequester() }
                     val keyboard = LocalSoftwareKeyboardController.current
                     LaunchedEffect(sheet) {

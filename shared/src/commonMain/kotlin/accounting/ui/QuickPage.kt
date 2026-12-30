@@ -128,6 +128,7 @@ fun QuickPage() {
 private fun QuickNotices(endInput: () -> Unit) {
     val s = app
     val b = s.current
+    val android = LocalAndroid.current
     if (s.demo) {
         Gap(16)
         Panel {
@@ -136,7 +137,7 @@ private fun QuickNotices(endInput: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Label("示例账本", 16, palette.orange, medium)
+                Label("示例账本", 16, if (android) palette.text else palette.orange, medium)
                 TextAction("退出体验") {
                     endInput()
                     s.demoMode(false)
@@ -168,9 +169,14 @@ private fun QuickNotices(endInput: () -> Unit) {
     if (due > 0) {
         Gap(16)
         Panel {
-            Line("核对到账", "$due 笔", icon = Symbol.Clock, accent = palette.green) {
+            Line(
+                "核对到账",
+                "$due 笔",
+                icon = Symbol.Clock,
+                accent = if (android) palette.orange else palette.green,
+            ) {
                 endInput()
-                s.host.open(Pages.PLANS, "计划", false)
+                s.host.open(Pages.PLANS, if (android) "收入计划" else "计划", false)
             }
         }
     }

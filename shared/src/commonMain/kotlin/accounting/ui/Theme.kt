@@ -207,6 +207,18 @@ fun Badge(symbol: Symbol, color: Color, size: Int = 40) {
 }
 
 @Composable
+internal fun EntryIcon(symbol: Symbol, warning: Boolean = false) {
+    val ink = if (warning) palette.orange else palette.secondary
+    Box(
+        Modifier.size(30.dp)
+            .background(ink.copy(alpha = if (palette.dark) .17f else .09f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        IconLine(symbol, ink, 19, 2f)
+    }
+}
+
+@Composable
 fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(modifier.fillMaxWidth().clip(softShape).background(palette.paper), content = content)
 }
@@ -282,6 +294,7 @@ fun Line(
     destructive: Boolean = false,
     arrow: Boolean = true,
     expanded: Boolean? = null,
+    entryIcon: Boolean = false,
     onTap: (() -> Unit)? = null,
 ) {
     Row(
@@ -295,12 +308,14 @@ fun Line(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Box(
-                Modifier.size(30.dp).background(accent, RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                IconLine(icon, if (accent.luminance() > .47f) Color.Black else white, 18, 2f)
-            }
+            if (entryIcon) EntryIcon(icon)
+            else
+                Box(
+                    Modifier.size(30.dp).background(accent, RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    IconLine(icon, if (accent.luminance() > .47f) Color.Black else white, 18, 2f)
+                }
             Space(12)
         }
         Column(Modifier.weight(1f)) {
@@ -565,6 +580,7 @@ internal fun <T> LazyListScope.groupedRows(
     values: List<T>,
     key: (T) -> Any,
     indent: Int = 58,
+    androidIndent: Int = indent,
     content: @Composable (T) -> Unit,
 ) {
     itemsIndexed(values, key = { _, item -> key(item) }) { index, item ->
@@ -576,7 +592,7 @@ internal fun <T> LazyListScope.groupedRows(
                 .background(palette.paper)
         ) {
             content(item)
-            if (index != values.lastIndex) Rule(indent)
+            if (index != values.lastIndex) Rule(if (LocalAndroid.current) androidIndent else indent)
         }
     }
 }

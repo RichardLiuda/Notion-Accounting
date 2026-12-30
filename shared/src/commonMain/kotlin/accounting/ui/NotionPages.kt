@@ -11,9 +11,13 @@ import androidx.compose.ui.unit.dp
 import kotlin.time.Instant
 import kotlinx.datetime.*
 
+fun legacyScope(templateConnected: Boolean) =
+    if (templateConnected) "旧库当前只读。启用原库双向同步前，请先断开新版模板。" else "启用双向同步前，新流水只存本机。"
+
 @Composable
 fun SyncPage() {
     val s = app
+    val android = LocalAndroid.current
     val b = s.current
     val link = s.connection
     val last =
@@ -27,7 +31,7 @@ fun SyncPage() {
     val doubtful = b.documents.values.filter { it.uncertainCreate }
     ScreenList {
         item {
-            if (s.busy) Hint(s.progress, palette.blue)
+            if (s.busy) Hint(s.progress, if (android) palette.secondary else palette.blue)
             if (s.lastError.isNotBlank()) Hint(s.lastError, palette.red)
             val history = s.legacyLink
             if (s.originalMode && history != null) {
@@ -47,17 +51,24 @@ fun SyncPage() {
                         detail =
                             when {
                                 s.legacyLink != null -> "已连接 ${s.legacyLink?.sources?.size} 个明细库"
+                                android && previous.found -> "已找到本机旧版配置"
+                                android -> "粘贴账本链接或用令牌查找"
                                 previous.found -> "已检测到本机旧版配置，轻点核对"
                                 else -> "可粘贴账本首页链接，或用令牌查找原库"
                             },
                         icon = Symbol.Folder,
-                        accent = palette.orange,
+                        accent = if (android) palette.blue else palette.orange,
                     ) {
                         s.host.open("connect/legacy", "旧库检查", true)
                     }
                     if (b.legacy.isNotEmpty()) {
                         Rule()
-                        Line("待核对", "${b.legacy.size} 笔", icon = Symbol.Clock) {
+                        Line(
+                            "待核对",
+                            "${b.legacy.size} 笔",
+                            icon = Symbol.Clock,
+                            valueColor = if (android) palette.orange else palette.secondary,
+                        ) {
                             s.host.open("legacyReview", "旧账核对", true)
                         }
                     }
@@ -69,26 +80,31 @@ fun SyncPage() {
                     }
                 }
                 Hint(
-                    if (link == null) "接入后默认只读。启用原库双向同步前，新记的流水留在本机。"
+                    if (android) legacyScope(link != null)
+                    else if (link == null) "接入后默认只读。启用原库双向同步前，新记的流水留在本机。"
                     else "现有原库只读。要切换为原库双向同步，请先断开新版模板。"
                 )
                 Section("新版模板")
                 if (link == null) {
                     Panel {
-                        Line("创建新账本模板", detail = "在已授权的空白页面中创建数据库", icon = Symbol.Plus) {
+                        Line(
+                            "创建新账本模板",
+                            detail = if (android) "在已授权的空白页面中创建" else "在已授权的空白页面中创建数据库",
+                            icon = Symbol.Plus,
+                        ) {
                             s.host.open("connect/new", "创建模板", true)
                         }
                         Rule(58)
                         Line(
                             "连接已有模板",
-                            detail = "加入另一台设备的账本，或连接空模板",
+                            detail = if (android) "接入其他设备的账本或空模板" else "加入另一台设备的账本，或连接空模板",
                             icon = Symbol.Link,
-                            accent = palette.green,
+                            accent = if (android) palette.blue else palette.green,
                         ) {
                             s.host.open("connect/join", "连接模板", true)
                         }
                     }
-                    Hint("可先在本机记账，无需注册。每台手机分别配置自己的 Notion 内部连接。")
+                    if (!android) Hint("可先在本机记账，无需注册。每台手机分别配置自己的 Notion 内部连接。")
                 } else {
                     Panel {
                         Line(
@@ -248,7 +264,7 @@ fun ClaimsSheet(key: String) {
         Confirm(
             "确认处理方式？",
             if (select == "all") "每笔收入都将计入余额。" else "其余记录移至最近删除，可恢复。",
-            "确认",
+            if (!LocalAndroid.current) "确认" else if (select == "all") "全部入账" else "仅保留所选收入",
             cancel = { select = "" },
         ) {
             val keep = select.takeIf { it != "all" }
@@ -392,7 +408,9 @@ fun ConnectSheet(mode: String) {
         Confirm(
             if (target == null) "在此页面创建新库？" else "替换本机账本？",
             if (target == null) "只会新建模板，不修改旧库。" else "当前未上传的记录将保留在本机回退副本中。",
-            if (target == null) "创建" else "替换",
+            if (LocalAndroid.current) {
+                if (target == null) "创建模板" else "替换本机账本"
+            } else if (target == null) "创建" else "替换",
             target != null,
             { confirmation = false },
         ) {
@@ -496,6 +514,7 @@ private fun LegacySheet() {
                 }
                 if (!form.hasToken) TextAction("打开 Notion 开发者门户") { s.host.openNotionConnections() }
                 val find = form.sources.isEmpty() && !form.hasDatabase
+                if (LocalAndroid.current && form.sources.size == 1) Hint("只找到一个明细库，请检查另一张表的连接权限。")
                 Action(
                     if (find) "查找已授权的旧库" else "只读检查",
                     enabled =
@@ -657,7 +676,9 @@ fun LegacyReview() {
             if (batch.issues.isNotEmpty()) {
                 if (issues)
                     Hint(
-                        "待处理 ${batch.issues.size} 笔。${form.reasonSummary}。点一笔核对，暂不计入余额。",
+                        if (LocalAndroid.current && batch.ready.isNotEmpty())
+                            "${form.reasonSummary}。核对前不计入余额。"
+                        else "待处理 ${batch.issues.size} 笔。${form.reasonSummary}。点一笔核对，暂不计入余额。",
                         palette.orange,
                     )
                 else Hint("本次跳过 ${form.reasonSummary}。", palette.orange)

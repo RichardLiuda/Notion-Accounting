@@ -81,12 +81,28 @@ fun Editor(
     val focus = LocalFocusManager.current
     var prompt by remember { mutableStateOf(false) }
     val back = LocalEditorBack.current
+    // Keep the title centered and long Android verbs above the keyboard at every text size.
+    val docked = LocalAndroid.current && commit != null && footer == null
+    val active = enabled && !session.saving
+    val submit: () -> Unit = {
+        if (!session.saving && enabled) {
+            try {
+                commit?.invoke()
+            } catch (e: IllegalArgumentException) {
+                session.notifyUser(e.message ?: "请检查填写内容")
+            }
+        }
+    }
     fun close() {
         if (!session.saving) {
             focus.clearFocus()
             if (back != null) back.leave()
             else if (fields?.dirty == true) prompt = true else session.host.close()
         }
+    }
+    // Pickers below register after this guard, so Back collapses them before asking about drafts.
+    if (LocalAndroid.current && fields != null) {
+        LocalSheetBack.current(back == null && fields.dirty && !prompt) { close() }
     }
     Column(Modifier.fillMaxSize().background(palette.canvas).imePadding()) {
         Row(
@@ -112,15 +128,7 @@ fun Editor(
                 modifier = Modifier.weight(1.7f).semantics { heading() },
             )
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                if (commit != null) {
-                    val active = enabled && !session.saving
-                    val submit: () -> Unit = {
-                        try {
-                            commit()
-                        } catch (e: IllegalArgumentException) {
-                            session.notifyUser(e.message ?: "请检查填写内容")
-                        }
-                    }
+                if (commit != null && !docked) {
                     if (action == "保存" || action == "确认" || action == "完成") {
                         Round(
                             Symbol.Check,
@@ -152,6 +160,11 @@ fun Editor(
             )
         }
         footer?.invoke()
+        if (docked) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = pageInset, vertical = 10.dp)) {
+                Action(if (session.saving) "保存中" else action, enabled = active, onTap = submit)
+            }
+        }
         if (!LocalAndroid.current && WindowInsets.ime.getBottom(LocalDensity.current) > 0) {
             Row(
                 Modifier.fillMaxWidth().background(palette.paper).padding(horizontal = 12.dp),
@@ -177,7 +190,7 @@ fun Editor(
             },
             dismissButton = {
                 Row {
-                    TextAction("放弃", palette.red) {
+                    TextAction(if (LocalAndroid.current) "放弃草稿" else "放弃", palette.red) {
                         prompt = false
                         fields.discard()
                         session.host.close()

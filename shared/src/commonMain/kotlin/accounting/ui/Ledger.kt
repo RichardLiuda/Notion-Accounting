@@ -14,6 +14,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.datetime.*
 
+/** Avoid a second link to Notion alongside an existing review or error row. */
+val LedgerSession.canOfferConnection: Boolean
+    get() =
+        !demo &&
+            connection == null &&
+            legacyLink == null &&
+            syncIssues == 0 &&
+            lastError.isBlank() &&
+            current.legacy.isEmpty()
+
+/** Conflicts have their own actionable row. Keep routine connection status in Settings. */
+fun LedgerSession.ledgerSyncNotice(): String? =
+    when {
+        demo || (!originalMode && connection == null) -> null
+        busy -> progress.takeIf { it.isNotBlank() }
+        pendingSync > 0 -> "本机已保存 · $pendingSync 条等待同步"
+        else -> null
+    }
+
 @Composable
 fun WindowHeader(
     label: String,
@@ -50,18 +69,9 @@ fun WindowHeader(
 @Composable
 private fun EntryLine(e: Entry, book: Book) {
     val session = app
+    val android = LocalAndroid.current
     val a = book.account(e.account)
     val target = e.destination?.let { book.account(it) }
-    val color =
-        when {
-            e.pending -> palette.orange
-            e.transfer -> palette.blue
-            e.incoming -> palette.green
-            e.category in listOf("交通", "旅行", "数码") -> palette.blue
-            e.category in listOf("学习", "娱乐", "谷子") -> palette.violet
-            e.category in listOf("吃饭", "零食") -> palette.orange
-            else -> palette.red
-        }
     val sign =
         when {
             e.pending -> ""
@@ -75,6 +85,7 @@ private fun EntryLine(e: Entry, book: Book) {
         else if (e.direction == Direction.REFUND) "退款 · ${e.category}" else e.category
     val desc =
         if (target != null) "${a.name} → ${target.name}"
+        else if (android && e.note == e.category) a.name
         else listOf(a.name, e.note).filter { it.isNotBlank() }.joinToString(" · ")
     val amountColor =
         when {
@@ -90,10 +101,14 @@ private fun EntryLine(e: Entry, book: Book) {
             else -> ""
         }
     val subtext =
-        if (target != null && !session.mask)
+        if (android && target != null && !session.mask)
+            listOf(status, "+${Money.text(e.received,target.currency)} ${target.currency}")
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+        else if (target != null && !session.mask)
             "+${Money.text(e.received,target.currency)} ${target.currency}"
         else listOf(status, a.currency).filter { it.isNotBlank() }.joinToString(" · ")
-    val big = largeText || price.length > 13
+    val big = largeText || price.length > 13 || (android && subtext.length > 14)
     val read =
         listOf(
                 e.direction.label,
@@ -110,20 +125,41 @@ private fun EntryLine(e: Entry, book: Book) {
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Badge(
-            if (e.direction == Direction.REFUND) Symbol.Return else categorySymbol(e.category),
-            color,
-            42,
-        )
+        val symbol =
+            if (e.direction == Direction.REFUND) Symbol.Return else categorySymbol(e.category)
+        if (android) EntryIcon(if (e.transfer) Symbol.Swap else symbol, status.isNotEmpty())
+        else {
+            val color =
+                when {
+                    e.pending -> palette.orange
+                    e.transfer -> palette.blue
+                    e.incoming -> palette.green
+                    e.category in listOf("交通", "旅行", "数码") -> palette.blue
+                    e.category in listOf("学习", "娱乐", "谷子") -> palette.violet
+                    e.category in listOf("吃饭", "零食") -> palette.orange
+                    else -> palette.red
+                }
+            Badge(symbol, color, 42)
+        }
         Space(12)
         Column(Modifier.weight(1f)) {
-            Label(title, 17, weight = semi, lines = if (big) 3 else 1)
+            Label(
+                title,
+                17,
+                weight = if (android) medium else semi,
+                lines = if (big || android) 3 else 1,
+            )
             Gap(4)
             Label(desc, 13, palette.secondary, lines = if (big) 3 else 1)
             if (big) {
                 Gap(6)
                 Figure("$price ${a.currency}", 18, amountColor)
-                if (target != null || status.isNotEmpty()) Label(subtext, 13, palette.secondary)
+                if (target != null || status.isNotEmpty())
+                    Label(
+                        subtext,
+                        13,
+                        if (android && status.isNotEmpty()) palette.orange else palette.secondary,
+                    )
             }
         }
         if (!big) {
@@ -176,7 +212,7 @@ fun LazyListScope.transactions(rows: List<Entry>, session: LedgerSession, book: 
                     if (!largeText) Label("${group.size} 笔", 14, palette.secondary)
                 }
             }
-            groupedRows(group, key = { "row-${it.id}" }, indent = 70) { entry ->
+            groupedRows(group, key = { "row-${it.id}" }, indent = 70, androidIndent = 58) { entry ->
                 EntryLine(entry, book)
             }
         }
@@ -185,6 +221,7 @@ fun LazyListScope.transactions(rows: List<Entry>, session: LedgerSession, book: 
 @Composable
 fun LedgerPage() {
     val s = app
+    val android = LocalAndroid.current
     val b = s.current
     val month = s.month
     val filter = s.search
@@ -199,10 +236,7 @@ fun LedgerPage() {
         remember(b, s.day) { b.occurrences(s.day).filter { !it.completed && it.due <= s.day } }
     val pending = b.entries.filter { it.pending && it.date <= s.day }
     val count = due.size + pending.size
-    val conflicts =
-        b.conflictCount +
-            b.documents.values.count { it.uncertainCreate } +
-            (s.originalQueue?.attention ?: 0)
+    val conflicts = s.syncIssues
     val new = b.entries.isEmpty() && b.plans.isEmpty() && !s.demo
     val current = month == s.day.monthStart()
     val totals = remember(rows, b) { b.totals(rows) }
@@ -247,13 +281,13 @@ fun LedgerPage() {
                 if (filter.active) "筛选结余" else if (current) "本月结余" else "${month.month.number}月结余",
             )
         }
-        if (filter.active)
+        if (filter.active && (!android || rows.isNotEmpty()))
             item("clear") {
                 Gap()
                 Panel {
                     Line(
                         "已筛选 · ${rows.size} 笔",
-                        "清除",
+                        if (android) "清除筛选" else "清除",
                         filter.text,
                         valueColor = palette.blue,
                         arrow = false,
@@ -270,8 +304,8 @@ fun LedgerPage() {
                         "示例账本",
                         "退出体验",
                         icon = Symbol.Star,
-                        accent = palette.orange,
-                        valueColor = palette.blue,
+                        accent = if (android) palette.blue else palette.orange,
+                        valueColor = if (android) palette.secondary else palette.blue,
                         arrow = false,
                     ) {
                         s.demoMode(false)
@@ -284,7 +318,8 @@ fun LedgerPage() {
                 Panel {
                     if (conflicts > 0 || s.lastError.isNotBlank())
                         Line(
-                            if (conflicts > 0) "$conflicts 条同步记录待核对" else "同步暂停",
+                            if (conflicts > 0) "$conflicts 条同步记录待核对"
+                            else if (android) "Notion 操作未完成" else "同步暂停",
                             detail = s.lastError,
                             icon = Symbol.Cloud,
                             accent = palette.orange,
@@ -315,7 +350,8 @@ fun LedgerPage() {
                         accent = palette.orange,
                         valueColor = palette.blue,
                     ) {
-                        if (count > 1) s.host.open(Pages.PLANS, "计划", false)
+                        if (count > 1)
+                            s.host.open(Pages.PLANS, if (android) "收入计划" else "计划", false)
                         else if (next != null) s.host.open("receive/${next.key}", "确认到账", true)
                         else s.host.open("post/${pending.first().id}", "确认到账", true)
                     }
@@ -338,7 +374,37 @@ fun LedgerPage() {
         if (rows.isEmpty())
             item("empty") {
                 Gap(17)
-                if (new && !filter.active && current) {
+                if (android) {
+                    Hint(
+                        when {
+                            filter.active -> "没有匹配的流水"
+                            current -> "本月还没有流水"
+                            else -> "这个月还没有流水"
+                        }
+                    )
+                    Gap()
+                    when {
+                        filter.active ->
+                            Panel {
+                                Line("清除筛选", arrow = false) { s.search = Search() }
+                            }
+                        !current ->
+                            Panel {
+                                Line("返回本月", arrow = false) { s.month = s.day.monthStart() }
+                            }
+                        else -> {
+                            Action("记一笔", icon = Symbol.Plus) { s.host.select(0) }
+                            if (s.canOfferConnection) {
+                                Gap()
+                                Panel {
+                                    Line("连接 Notion", icon = Symbol.Cloud) {
+                                        s.host.open("sync", "Notion 同步", false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (new && !filter.active && current) {
                     Panel {
                         Column(Modifier.fillMaxWidth().padding(20.dp)) {
                             Label("从第一笔开始", 21, weight = bold)
@@ -374,7 +440,9 @@ fun LedgerPage() {
                     }
             }
         transactions(rows, s, b)
-        if ((s.connection != null || s.originalMode) && !s.demo)
+        if (android) {
+            s.ledgerSyncNotice()?.let { notice -> item("status") { Hint(notice) } }
+        } else if ((s.connection != null || s.originalMode) && !s.demo)
             item("status") {
                 Gap()
                 Hint(
@@ -396,13 +464,20 @@ fun FilterSheet(searching: Boolean) {
     var f by remember {
         mutableStateOf(s.search.let { if (searching) it.copy(allTime = true) else it })
     }
+    val android = LocalAndroid.current
+    val count =
+        remember(b, s.month, f) {
+            val month = s.month..s.month.monthEnd()
+            b.entries.count { (f.allTime || it.date in month) && f.matches(b, it) }
+        }
+    fun applyFilter() {
+        s.search = f
+        s.host.close()
+    }
     Editor(
         if (searching) "搜索流水" else "筛选流水",
-        action = "应用",
-        commit = {
-            s.search = f
-            s.host.close()
-        },
+        action = if (android) "显示 $count 笔流水" else "应用",
+        commit = ::applyFilter,
     ) {
         Panel {
             Row(
@@ -439,13 +514,10 @@ fun FilterSheet(searching: Boolean) {
             }
         }
         Gap()
-        val count =
-            b.entries.count { (f.allTime || it.date.monthStart() == s.month) && f.matches(b, it) }
-        Action("显示 $count 笔流水") {
-            s.search = f
-            s.host.close()
+        if (!android) {
+            Action("显示 $count 笔流水", onTap = ::applyFilter)
+            Gap()
         }
-        Gap()
-        Action("重置", secondary = true) { f = Search() }
+        Action(if (android) "重置筛选" else "重置", secondary = true) { f = Search() }
     }
 }

@@ -152,6 +152,7 @@ fun PlanEditor(id: String) {
     Editor(
         if (old == null) "周期收入" else "编辑计划",
         f,
+        action = if (!LocalAndroid.current) "保存" else if (old == null) "创建收入计划" else "保存计划",
         commit = {
             val plan =
                 Plan(
@@ -264,7 +265,15 @@ fun ReceiptSheet(key: String) {
             else updated
         }
     }
-    Editor(if (complete) "本期记录" else "确认到账", f, "确认", commit = if (complete) null else ::confirm) {
+    val android = LocalAndroid.current
+    val action = if (link == null) "确认到账" else "确认关联"
+    val finish = if (due.paid > 0) "结清剩余差额" else "跳过本期"
+    Editor(
+        if (complete) "本期记录" else if (android) "核对到账" else "确认到账",
+        f,
+        if (android) action else "确认",
+        commit = if (complete) null else ::confirm,
+    ) {
         Panel {
             Line(plan.title, due.expected.toString(), plan.frequency.label, Symbol.Calendar)
             Rule()
@@ -345,12 +354,14 @@ fun ReceiptSheet(key: String) {
                 }
             }
             if (link == null) RateInput(f, "rate", a.currency, day) else Hint("关联只抵扣本期待收，不会重复创建收入。")
-            Gap()
-            Action(if (link == null) "确认到账" else "确认关联") {
-                try {
-                    confirm()
-                } catch (e: IllegalArgumentException) {
-                    s.notifyUser(e.message ?: "请核对输入")
+            if (!android) {
+                Gap()
+                Action(action) {
+                    try {
+                        confirm()
+                    } catch (e: IllegalArgumentException) {
+                        s.notifyUser(e.message ?: "请核对输入")
+                    }
                 }
             }
             Gap()
@@ -367,14 +378,20 @@ fun ReceiptSheet(key: String) {
                     }
                 }
                 Rule()
-                Line(if (due.paid > 0) "结清剩余差额" else "跳过本期", destructive = true, arrow = false) {
+                Line(finish, destructive = true, arrow = false) {
                     skip = true
                 }
             }
         }
     }
     if (skip)
-        Confirm("结束本期待办？", "保留已有实收记录，不额外增加收入。", "确认", false, { skip = false }) {
+        Confirm(
+            "结束本期待办？",
+            "保留已有实收记录，不额外增加收入。",
+            if (android) finish else "确认",
+            false,
+            { skip = false },
+        ) {
             skip = false
             s.save(after = { f.discard() }) {
                 it.edit(Decision(key, if (due.paid > 0) Resolution.SETTLE else Resolution.SKIP))

@@ -31,8 +31,8 @@ android {
         minSdk = 26
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 19
-        versionName = "2.3.4"
+        versionCode = 20
+        versionName = "2.3.5"
         ndk {
             abiFilters += providers.gradleProperty("ledgerAbis")
                 .getOrElse("arm64-v8a,armeabi-v7a,x86_64,x86")
@@ -107,6 +107,9 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:core:1.7.0")
+    // The cold-start test holds the first read of an isolated in-memory ledger.
+    androidTestImplementation("androidx.room:room-runtime:2.8.5")
+    androidTestImplementation("androidx.sqlite:sqlite-bundled:2.7.1")
     androidTestImplementation("io.ktor:ktor-client-mock:3.6.3")
     androidTestImplementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 }

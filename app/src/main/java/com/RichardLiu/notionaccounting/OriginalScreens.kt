@@ -77,7 +77,6 @@ internal fun GlassPage.originalStatus(history: LegacyLink) {
             "已启用",
             detail = last?.let { "上次同步 ${it.date} ${it.time.toString().take(5)}" } ?: "等待首次同步",
             icon = "Cloud",
-            tone = "green",
         )
         for (type in listOf(Direction.EXPENSE, Direction.INCOME)) {
             line(type.label, history.sources.find { it.suggested == type }?.title ?: "仅本机")
@@ -86,11 +85,14 @@ internal fun GlassPage.originalStatus(history: LegacyLink) {
         line(
             "待同步",
             "${queue.pending} 笔",
-            "新增 ${queue.create.size} · 修改 ${queue.revise.size} · 删除 ${queue.trash.size}",
+            if (queue.pending > 0)
+                "新增 ${queue.create.size} · 修改 ${queue.revise.size} · 删除 ${queue.trash.size}"
+            else "",
         )
-        if (queue.relations.isNotEmpty()) line("待补周月关联", "${queue.relations.size} 笔")
+        if (queue.relations.isNotEmpty())
+            line("待补周月关联", "${queue.relations.size} 笔", tone = "orange")
         if (book.legacy.isNotEmpty())
-            line("待核对", "${book.legacy.size} 笔", icon = "Clock") {
+            line("待核对", "${book.legacy.size} 笔", icon = "Clock", tone = "orange") {
                 s.host.open("legacyReview", "旧账核对", true)
             }
     }

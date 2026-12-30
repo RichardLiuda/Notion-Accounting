@@ -7,6 +7,8 @@ import accounting.ui.LegacyAccess
 import accounting.ui.QuickCapture
 import accounting.ui.Reminder
 import accounting.ui.V1Connection
+import accounting.ui.network
+import accounting.ui.syncStatus
 import android.app.Application
 import android.os.SystemClock
 import androidx.test.core.app.ApplicationProvider
@@ -211,7 +213,7 @@ class LedgerFlowTest {
         open()
         assertEquals("2023-12-31", calendar()[12])
         assertEquals("2024-02-29", calendar()[13])
-        tap("应用")
+        tap("应用日期范围")
         val applied = Span(LocalDate(2023, 12, 31), LocalDate(2024, 2, 29))
         assertEquals(applied, span())
         assertEquals(Range.CUSTOM, main { model.session.range })
@@ -358,6 +360,102 @@ class LedgerFlowTest {
             assertFalse(model.session.demo)
             assertEquals(before, presenter.render().surfaceId)
         }
+    }
+
+    @Test
+    fun routineStatusesStayNeutralAndTheReportHasOneDetailsRoute() {
+        for (enabled in listOf(true, false)) {
+            for (access in listOf(true, false)) for (notifications in
+                listOf(true, false)) for (channel in listOf(true, false)) {
+                val status = PaymentStatus(enabled, access, notifications, channel)
+                assertEquals(
+                    enabled && !(access && notifications && channel),
+                    status.needsAttention,
+                )
+            }
+        }
+        tab(3)
+        main {
+            val rows = presenter.render().rows
+            for (name in listOf("快捷记账", "付款提醒", "Notion 同步")) {
+                val row = rows.single { it[2] == name }
+                assertEquals("normal", row[6])
+                assertTrue("tap" in row[7])
+            }
+            for (name in listOf("收入计划", "最近删除")) {
+                assertEquals("", rows.single { it[2] == name }[3])
+            }
+        }
+        tab(1)
+        for ((range, reset) in
+            listOf(
+                Range.DAY to "今天",
+                Range.WEEK to "本周",
+                Range.MONTH to "本月",
+                Range.YEAR to "今年",
+            )) {
+            main {
+                model.session.range = range
+                val page = presenter.render()
+                assertEquals(reset, page.rows.single { it[0] == "period" }[10])
+                assertFalse(page.rows.any { it[2] == "期间明细" })
+                assertEquals("0 笔", page.rows.single { it[2] == "全部明细" }[3])
+            }
+        }
+        tap("全部明细")
+        assertEquals("reportList/all", main { presenter.render().route })
+    }
+
+    @Test
+    fun localErrorsDoNotCreateOrEraseNotionWarnings() {
+        val session = model.session
+        main {
+            session.network("本地恢复", notion = false) { error("无法恢复副本") }
+        }
+        settled()
+        main {
+            assertEquals("无法恢复副本", session.message)
+            assertFalse(session.syncStatus().warning)
+            session.network("检查连接", silent = true) { error("未授权该账本") }
+        }
+        settled()
+        main {
+            assertTrue(session.syncStatus().warning)
+            assertEquals("请检查连接", session.syncStatus().text)
+            session.network("参考价", notion = false) { error("参考价不可用") }
+        }
+        settled()
+        tab(2)
+        main {
+            assertEquals("参考价不可用", session.message)
+            val rows = presenter.render().rows
+            assertEquals("未授权该账本", rows.single { it[2] == "Notion 操作未完成" }[4])
+            assertFalse(rows.any { it[2] == "连接 Notion" })
+            session.network("重试连接") {}
+        }
+        settled()
+        main {
+            assertFalse(session.syncStatus().warning)
+            assertEquals(1, presenter.render().rows.count { it[2] == "连接 Notion" })
+        }
+    }
+
+    @Test
+    fun switchingCategoryDirectionInvalidatesTheOldDeactivation() {
+        val before = snapshot().settings
+        tab(3)
+        tap("收支分类")
+        tap("吃饭")
+        val oldAction = main {
+            val sheet = presenter.render()
+            assertNull(sheet.alertRow())
+            sheet.events.getValue(sheet.rows.single { it[2] == "停用「吃饭」" }[1])
+        }
+        event("", "segment", "1")
+        assertFalse(has("停用「吃饭」"))
+        main { oldAction("") }
+        settled()
+        assertEquals(before, snapshot().settings)
     }
 
     @Test
@@ -728,7 +826,7 @@ class LedgerFlowTest {
         tap("吃饭")
         tap("记录退款")
         field("金额", "3.30")
-        tap("保存")
+        tap("保存退款")
         val result = snapshot()
         val totals = result.totals(result.entries)
         assertEquals(1000L, totals.expense)
@@ -791,7 +889,7 @@ class LedgerFlowTest {
         field("备注（可选）", "十二月工资")
         tap("详细记账")
         tap("已到账")
-        tap("保存")
+        tap("保存为待到账")
         val pending = snapshot()
         assertTrue(pending.entries.single().pending)
         assertEquals(0L, pending.totals(pending.entries).net)
@@ -848,10 +946,10 @@ class LedgerFlowTest {
     @Test
     fun monthlySalarySupportsPartialPaymentsAndSettlement() {
         tab(3)
-        tap("计划")
+        tap("收入计划")
         tap("添加周期收入")
         field("每期预计金额", "7800")
-        tap("保存")
+        tap("创建收入计划")
         val plan = snapshot().plans.single()
         assertEquals(Frequency.MONTHLY, plan.frequency)
         assertTrue(snapshot().entries.isEmpty())
@@ -882,7 +980,7 @@ class LedgerFlowTest {
         field("账户名称", "旅行卡")
         tap("币种")
         tap("USD")
-        tap("保存")
+        tap("创建账户")
         tap("转账与换汇")
         val origin = snapshot().accounts.single { it.currency == "CNY" }
         val target = snapshot().accounts.single { it.currency == "USD" }
@@ -892,7 +990,7 @@ class LedgerFlowTest {
         field("实际到账 · USD", "100")
         field("手续费", "1")
         tap("金额已含手续费")
-        tap("保存")
+        tap("记录转账")
         val result = snapshot()
         val entry = result.entries.single()
         assertTrue(entry.transfer)
@@ -929,7 +1027,8 @@ class LedgerFlowTest {
             main { presenter.render().rows.first { it[2] == "本次入账合计" }[3] },
         )
         event("", "segment", "1")
-        assertTrue(has("待处理 · 10 笔"))
+        assertTrue(main { presenter.render().rows.single { it[0] == "segment" }[10] == "待处理 10" })
+        assertFalse(has("待处理 · 10 笔"))
         assertFalse(has("导入 1959 笔支出"))
         main { presenter.frame(presenter.render()) }
         tap("待核金额")
@@ -1109,7 +1208,7 @@ class LedgerFlowTest {
     @Test
     fun leapDayPlanSurvivesDraftAndKeepsMonthEndAnchor() {
         tab(3)
-        tap("计划")
+        tap("收入计划")
         tap("添加周期收入")
         field("每期预计金额", "300")
         tap("开始日")
@@ -1129,7 +1228,7 @@ class LedgerFlowTest {
         assertTrue(snapshot().plans.isEmpty())
         tap("添加周期收入")
         assertEquals("300", main { presenter.render().inputs.values.single { it == "300" } })
-        tap("保存")
+        tap("创建收入计划")
         val plan = snapshot().plans.single()
         assertEquals("2024-01-31", plan.dateAt(0).toString())
         assertEquals("2024-02-29", plan.dateAt(1).toString())
@@ -1164,12 +1263,12 @@ class LedgerFlowTest {
         settled { model.modal?.route == "restore" }
         assertEquals(2, snapshot().entries.size)
         tap("用此备份替换本机账本")
-        tap("替换")
+        tap("替换本机账本")
         assertEquals(2991L, snapshot().entries.single().minor)
         tap("上次替换前的账本")
         settled { model.modal?.route == "restore" }
         tap("用此备份替换本机账本")
-        tap("替换")
+        tap("替换本机账本")
         assertEquals(2, snapshot().entries.size)
         assertEquals(4014L, snapshot().entries.sumOf { it.minor })
     }

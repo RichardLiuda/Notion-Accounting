@@ -27,6 +27,9 @@ internal data class PaymentStatus(
     val ready
         get() = enabled && notifications && channel && access
 
+    val needsAttention
+        get() = enabled && !ready
+
     val summary
         get() =
             when {

@@ -5,42 +5,55 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import kotlinx.datetime.*
+
+data class SyncStatus(val text: String, val warning: Boolean = false)
+
+fun LedgerSession.syncStatus(showIssues: Boolean = true): SyncStatus =
+    when {
+        showIssues && syncIssues > 0 -> SyncStatus("$syncIssues 条待核对", warning = true)
+        showIssues && lastError.isNotBlank() ->
+            SyncStatus(if (originalMode || connection != null) "同步未完成" else "请检查连接", warning = true)
+        originalMode -> SyncStatus("原库双向")
+        connection != null -> SyncStatus("已连接")
+        legacyLink != null -> SyncStatus("旧库只读")
+        previousNotion.found -> SyncStatus("发现旧版配置")
+        else -> SyncStatus("本机记账")
+    }
 
 @Composable
 fun SettingsPage(header: (@Composable () -> Unit)? = null) {
     val s = app
     val b = s.current
+    val android = LocalAndroid.current
     var enableDemo by remember { mutableStateOf(false) }
-    ScreenList {
+    ScreenList(root = android) {
         item {
             header?.invoke()
             if (s.demo) {
                 Panel {
-                    Line("退出示例账本", detail = "示例中的修改将丢弃。", icon = Symbol.Star) {
+                    Line("退出示例账本", detail = "示例中的修改将丢弃。", icon = Symbol.Star, arrow = !android) {
                         s.host.close()
                         s.demoMode(false)
                     }
                 }
             } else {
                 Panel {
+                    val sync = s.syncStatus(showIssues = android)
                     Line(
                         "Notion 同步",
-                        when {
-                            s.originalMode -> "原库双向"
-                            s.connection != null -> "已连接"
-                            s.legacyLink != null -> "旧库只读"
-                            s.previousNotion.found -> "发现旧版配置"
-                            else -> "本机记账"
-                        },
+                        sync.text,
                         icon = Symbol.Cloud,
+                        valueColor = if (sync.warning) palette.orange else palette.secondary,
                     ) {
                         s.host.open("sync", "Notion 同步", false)
                     }
                 }
             }
-            Gap(24)
+            if (android) Section("账本") else Gap(24)
             Panel {
                 Line(
                     "账户",
@@ -51,8 +64,13 @@ fun SettingsPage(header: (@Composable () -> Unit)? = null) {
                     s.host.open(Pages.ACCOUNTS, "账户", false)
                 }
                 Rule(58)
-                Line("计划", "${b.plans.size} 个", icon = Symbol.Calendar) {
-                    s.host.open(Pages.PLANS, "计划", false)
+                val plans = if (android) "收入计划" else "计划"
+                Line(
+                    plans,
+                    if (android && b.plans.isEmpty()) "" else "${b.plans.size} 个",
+                    icon = Symbol.Calendar,
+                ) {
+                    s.host.open(Pages.PLANS, plans, false)
                 }
                 Rule(58)
                 Line("账本设置", b.settings.base, icon = Symbol.Book, accent = palette.violet) {
@@ -63,11 +81,16 @@ fun SettingsPage(header: (@Composable () -> Unit)? = null) {
                     s.host.open("categories", "收支分类", true)
                 }
                 Rule(58)
-                Line("最近删除", "${b.deleted.size} 笔", icon = Symbol.Trash, accent = palette.red) {
+                Line(
+                    "最近删除",
+                    if (android && b.deleted.isEmpty()) "" else "${b.deleted.size} 笔",
+                    icon = Symbol.Trash,
+                    accent = if (android) palette.secondary else palette.red,
+                ) {
                     s.host.open("deleted", "最近删除", false)
                 }
             }
-            Gap(24)
+            if (android) Section("偏好") else Gap(24)
             Panel {
                 Picker("外观", s.appearance.name, Appearance.entries.map { it.name to it.label }) {
                     s.chooseTheme(Appearance.valueOf(it))
@@ -104,16 +127,18 @@ fun SettingsPage(header: (@Composable () -> Unit)? = null) {
                 Panel {
                     Line(
                         "体验示例账本",
-                        detail = "独立练习，不上传也不影响当前流水",
+                        detail = if (android) "仅在本机使用，不上传到 Notion" else "独立练习，不上传也不影响当前流水",
                         icon = Symbol.Star,
-                        accent = palette.orange,
+                        accent = if (android) palette.blue else palette.orange,
                     ) {
                         enableDemo = true
                     }
                 }
             }
-            Gap(16)
-            Hint("Notion Accounting")
+            if (!android) {
+                Gap(16)
+                Hint("Notion Accounting")
+            }
         }
     }
     if (enableDemo)
@@ -148,7 +173,10 @@ fun BookSheet() {
     Editor(
         "账本设置",
         f,
-        action = if (converting) "预览" else "保存",
+        action =
+            if (LocalAndroid.current) {
+                if (converting) "预览换算结果" else "保存设置"
+            } else if (converting) "预览" else "保存",
         commit = {
             val next =
                 original.copy(
@@ -206,7 +234,7 @@ fun BookSheet() {
                 )
             if (s.demo) s.save(after = { f.discard() }) { adjusted }
             else
-                s.network("正在另存账本") {
+                s.network("正在另存账本", notion = false) {
                     s.replaceBook(adjusted, expected = before)
                     f.discard()
                     s.host.close()
@@ -216,49 +244,97 @@ fun BookSheet() {
     }
 }
 
+fun categoryHint(count: Int, selected: String?) =
+    when {
+        count <= 1 -> "每种收支类型至少保留一个分类。"
+        selected == null -> "选中分类后可停用，历史流水不受影响。"
+        else -> "停用后，添加同名分类可重新启用。"
+    }
+
+fun deactivateLabel(tag: String) = if (tag.length <= 10) "停用「$tag」" else "停用所选分类"
+
 @Composable
 fun CategorySheet() {
     val s = app
+    val android = LocalAndroid.current
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     var index by remember { mutableIntStateOf(1) }
     var text by remember { mutableStateOf("") }
     val settings = s.current.settings
     val tags = if (index == 0) settings.incomeTags else settings.expenseTags
-    fun save(values: List<String>) {
+    var selected by remember(index, tags) { mutableStateOf<String?>(null) }
+    if (android) LocalSheetBack.current(selected != null) { selected = null }
+    fun save(values: List<String>, added: Boolean = false) {
         val next =
             if (index == 0) settings.copy(incomeTags = values)
             else settings.copy(expenseTags = values)
-        s.save(close = false, after = { text = "" }) {
+        s.save(
+            close = false,
+            after = {
+                if (added || !android) text = ""
+                selected = null
+            },
+        ) {
             require(it.settings == settings) { "分类已有变化" }
             it.edit(next)
         }
     }
-    Editor("收支分类") {
-        Segment(listOf("收入", "支出"), index) { index = it }
+    Editor(
+        "收支分类",
+        footer = {
+            selected?.let { tag ->
+                Box(Modifier.fillMaxWidth().padding(horizontal = pageInset, vertical = 10.dp)) {
+                    Action(deactivateLabel(tag), danger = true, enabled = !s.saving) {
+                        if (selected == tag && tags.size > 1) save(tags - tag)
+                    }
+                }
+            }
+        },
+    ) {
+        if (android) Segment(listOf("支出", "收入"), 1 - index) { index = 1 - it }
+        else Segment(listOf("收入", "支出"), index) { index = it }
         Gap()
         Panel {
             Row(
                 Modifier.padding(start = 16.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Field(text, "输入新分类", Modifier.weight(1f), limit = 30) { text = it }
-                TextAction("添加", enabled = text.isNotBlank() && text.trim() !in tags) {
-                    save(tags + text.trim())
+                Field(text, "输入新分类", Modifier.weight(1f), limit = 30) {
+                    selected = null
+                    text = it
+                }
+                TextAction(
+                    if (android) "添加分类" else "添加",
+                    enabled = !s.saving && text.isNotBlank() && text.trim() !in tags,
+                ) {
+                    save(tags + text.trim(), added = true)
                 }
             }
         }
-        Hint("停用后保留历史分类名称，输入同名分类可以重新启用。")
+        Hint(if (android) categoryHint(tags.size, selected) else "停用后保留历史分类名称，输入同名分类可以重新启用。")
         Panel {
             tags.forEachIndexed { i, tag ->
                 if (i > 0) Rule(56)
                 Line(
                     tag,
-                    "停用",
+                    if (!android) "停用" else if (selected == tag) "取消选择" else "",
                     icon = categorySymbol(tag),
-                    valueColor = palette.red,
+                    valueColor = if (android) palette.blue else palette.red,
                     arrow = false,
-                ) {
-                    save(tags - tag)
-                }
+                    entryIcon = android,
+                    onTap =
+                        if (!android) {
+                            { save(tags - tag) }
+                        } else if (tags.size == 1 || s.saving) null
+                        else {
+                            {
+                                focus.clearFocus()
+                                keyboard?.hide()
+                                selected = tag.takeUnless { it == selected }
+                            }
+                        },
+                )
             }
         }
     }
@@ -316,7 +392,13 @@ fun RestoreSheet() {
         Action("用此备份替换本机账本", danger = true, enabled = !s.busy) { confirm = true }
     }
     if (confirm)
-        Confirm("确认替换本机账本？", "不会更改 Notion 中已有的数据。", "替换", true, { confirm = false }) {
+        Confirm(
+            "确认替换本机账本？",
+            "不会更改 Notion 中已有的数据。",
+            if (LocalAndroid.current) "替换本机账本" else "替换",
+            true,
+            { confirm = false },
+        ) {
             confirm = false
             s.restore()
         }

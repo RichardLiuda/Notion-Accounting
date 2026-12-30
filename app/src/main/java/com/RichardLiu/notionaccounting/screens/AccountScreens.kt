@@ -87,7 +87,6 @@ internal fun GlassPage.accountEditorScreen(id: String) {
         if (locked) line("币种", code) else picker("币种", code, codes) { f["currency"] = it }
     }
     if (locked) hint("此账户已有流水或计划，币种已锁定。")
-    section("期初余额")
     group {
         input("期初余额", f["opening"], "0 $code", "decimal") {
             if (it.startsWith("-")) f.patch("opening" to it.drop(1), "negative" to "true")
@@ -100,7 +99,7 @@ internal fun GlassPage.accountEditorScreen(id: String) {
     if (old != null) {
         toggle("停用账户", f.flag("hidden"), "保留已有余额与流水") { f["hidden"] = it.toString() }
     }
-    commitButton {
+    commitButton(if (old == null) "创建账户" else "保存账户") {
         val initial = f.amount("opening", code, zero = true)
         val account =
             Account(
@@ -214,7 +213,7 @@ internal fun GlassPage.quoteEditorScreen(id: String) {
         input("1 ${f["code"]} =", f["rate"], base, "decimal") { f["rate"] = it }
     }
     hint("请输入折合的 $base 数额。修改报价不会重算已经折算的流水。")
-    commitButton {
+    commitButton("保存汇率") {
         val rate = requireNotNull(Money.rate(f["rate"])) { "请填写大于零的汇率，最多 8 位小数" }
         val next = Rate(f["code"], base, Quote(rate, LocalDate.parse(f["date"])))
         val previous = if (old != null) old else b.documents[next.id]?.effective as? Rate

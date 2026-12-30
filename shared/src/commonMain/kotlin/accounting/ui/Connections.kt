@@ -18,20 +18,24 @@ private fun Exception.userMessage() =
 fun LedgerSession.network(
     title: String,
     silent: Boolean = false,
+    notion: Boolean = true,
     action: suspend () -> Unit,
 ) {
     if (busy || demo) return
     busy = true
     progress = title
-    lastError = ""
+    // Exchange rates and local maintenance still report failures, but must not
+    // replace a persistent warning about the Notion connection.
+    if (notion) lastError = ""
     scope.launch {
         try {
             action()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            lastError = e.userMessage()
-            if (!silent) notifyUser(lastError)
+            val error = e.userMessage()
+            if (notion) lastError = error
+            if (!silent) notifyUser(error)
         } finally {
             busy = false
             progress = ""
@@ -142,7 +146,7 @@ internal suspend fun LedgerSession.synchronize(full: Boolean, open: (String) -> 
 }
 
 fun LedgerSession.fetchRates() {
-    network("正在获取欧洲央行参考价") {
+    network("正在获取欧洲央行参考价", notion = false) {
         val b = current
         val prices = referenceRates(http, b.settings.base, b.accounts.map { it.currency }.toSet())
         val fresh = prices.filter { p ->

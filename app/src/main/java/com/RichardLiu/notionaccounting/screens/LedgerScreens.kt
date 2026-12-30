@@ -65,10 +65,11 @@ internal fun GlassPage.unavailable(message: String = "这条记录已不在当�
 internal fun LedgerSession.display(minor: Long, currency: String, sign: String = ""): String =
     if (mask) "•••••• $currency" else "$sign${Money.text(minor, currency)} $currency"
 
-internal fun GlassPage.summary(totals: Totals, label: String) {
+internal fun GlassPage.summary(totals: Totals, label: String, showExclusions: Boolean = true) {
     val base = s.current.settings.base
     fun value(amount: Long) = if (s.mask) "••••••" else Money.text(amount, base)
     balance(label, base, value(totals.net), value(totals.income), value(totals.expense))
+    if (!showExclusions) return
     val excluded = buildList {
         if (totals.pending > 0) add("待到账 ${totals.pending} 笔")
         if (totals.missing > 0) add("待折算 ${totals.missing} 笔")

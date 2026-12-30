@@ -3,6 +3,8 @@ package com.RichardLiu.notionaccounting
 import accounting.model.*
 import accounting.model.Range
 import accounting.ui.categorySymbol
+import accounting.ui.currentPeriodLabel
+import accounting.ui.emptyBreakdown
 import accounting.ui.span
 import kotlin.math.abs
 import kotlinx.datetime.LocalDate
@@ -116,7 +118,6 @@ internal fun GlassPage.reportScreen() {
     val report = rememberBookValue("report", b, span.start, span.end) { b.reportValues(span) }
     val totals = report.totals
     fun custom() = s.host.open("range", "自选期间", true)
-    top("期间明细", "Bars") { s.host.open("reportList/all", "期间明细", false) }
     segment(Range.entries.map { it.label }, range.ordinal, flags = "reportRange") { index ->
         val selected = Range.entries[index]
         if (selected == Range.CUSTOM) custom() else s.range = selected
@@ -125,13 +126,13 @@ internal fun GlassPage.reportScreen() {
     else {
         val steps =
             if (range == Range.DAY) listOf("前一天", "今天", "后一天")
-            else listOf("上${range.label}", "今天", "下${range.label}")
+            else listOf("上${range.label}", range.currentPeriodLabel, "下${range.label}")
         period(span.label, steps) { index ->
             val candidate = if (index == 1) s.day else s.reportDate.step(range, index - 1)
             if (candidate.year in 1900..2200) s.reportDate = candidate
         }
     }
-    summary(totals, "期间结余")
+    summary(totals, if (totals.missing > 0) "已折算结余" else "期间结余", showExclusions = false)
     group {
         if (totals.pending > 0) {
             line("待到账", "${totals.pending} 笔", report.pending.unreported(s.mask), "Clock", "orange") {
@@ -147,12 +148,11 @@ internal fun GlassPage.reportScreen() {
             s.host.open("reportList/all", "期间明细", false)
         }
     }
-    section("收支概览")
     val income = s.incomeChart
     segment(listOf("支出", "收入"), if (income) 1 else 0) { s.incomeChart = it == 1 }
     val tags = if (income) report.incomes else report.expenses
     if (tags.isEmpty()) {
-        hint(if (income) "这个期间还没有已折算收入。" else "这个期间还没有已折算支出。")
+        hint(totals.emptyBreakdown(income))
     } else {
         trend(span, report.trend, income)
         section("分类排行")
@@ -170,6 +170,7 @@ internal fun GlassPage.reportScreen() {
                         share,
                         categorySymbol(tag).name,
                         if (income) "green" else "blue",
+                        entryIcon = true,
                     ) {
                         s.host.open("reportTag/$tag", tag, false)
                     }
@@ -197,7 +198,6 @@ internal fun GlassPage.reportScreen() {
                 s.host.open("reportDay/$it", it.chineseDay(), false)
             }
         }
-        hint("带圆点的日期有流水，轻点日期可查看明细。")
     }
     report.exchange?.let { exchange ->
         section("转账与换汇")
@@ -266,7 +266,15 @@ private fun GlassPage.trend(span: Span, series: List<Pair<LocalDate, Totals>>, i
             state["$key:period"] = period
             state[key] = it
         }
-        line(label(focus.first), s.display(amount(focus.second), base), "查看明细", "Chart", tone) {
+        val periodLabel = if (monthly) "当月" else "当日"
+        val direction = if (income) "收入" else "支出"
+        line(
+            "$periodLabel$direction",
+            s.display(amount(focus.second), base),
+            icon = "Chart",
+            tone = tone,
+            entryIcon = true,
+        ) {
             details(focus.first)
         }
     }
@@ -375,7 +383,7 @@ internal fun GlassPage.rangeScreen() {
     }
     val valid = end >= start
     if (!valid) hint("结束日不能早于开始日", "orange")
-    commitButton("应用", enabled = valid) {
+    commitButton("应用日期范围", enabled = valid) {
         require(valid) { "结束日不能早于开始日" }
         s.customSpan = Span(start, end)
         s.range = Range.CUSTOM

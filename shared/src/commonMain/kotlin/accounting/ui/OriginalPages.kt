@@ -97,7 +97,7 @@ internal fun OriginalStatus(history: LegacyLink) {
             "已启用",
             detail = last?.let { "上次同步 ${it.date} ${it.time.toString().take(5)}" } ?: "等待首次同步",
             icon = Symbol.Cloud,
-            accent = palette.green,
+            accent = if (LocalAndroid.current) palette.blue else palette.green,
         )
         for (direction in listOf(Direction.EXPENSE, Direction.INCOME)) {
             Rule()
@@ -112,12 +112,25 @@ internal fun OriginalStatus(history: LegacyLink) {
         Line(
             "待同步",
             "${queue.pending} 笔",
-            "新增 ${queue.create.size} · 修改 ${queue.revise.size} · 删除 ${queue.trash.size}",
+            if (LocalAndroid.current && queue.pending == 0) ""
+            else "新增 ${queue.create.size} · 修改 ${queue.revise.size} · 删除 ${queue.trash.size}",
         )
-        if (queue.relations.isNotEmpty()) Line("待补周月关联", "${queue.relations.size} 笔")
+        if (queue.relations.isNotEmpty()) {
+            if (LocalAndroid.current) Rule()
+            Line(
+                "待补周月关联",
+                "${queue.relations.size} 笔",
+                valueColor = if (LocalAndroid.current) palette.orange else palette.secondary,
+            )
+        }
         if (book.legacy.isNotEmpty()) {
             Rule()
-            Line("待核对", "${book.legacy.size} 笔", icon = Symbol.Clock) {
+            Line(
+                "待核对",
+                "${book.legacy.size} 笔",
+                icon = Symbol.Clock,
+                valueColor = if (LocalAndroid.current) palette.orange else palette.secondary,
+            ) {
                 s.host.open("legacyReview", "旧账核对", true)
             }
         }

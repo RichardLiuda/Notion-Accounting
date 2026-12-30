@@ -99,6 +99,16 @@ fun Categories(values: List<String>, selected: String, select: (String) -> Unit)
     }
 }
 
+fun Direction.entryAction(kind: String, pending: Boolean): String =
+    when {
+        kind == "post" -> "确认到账"
+        kind == "edit" -> "保存修改"
+        this == Direction.TRANSFER -> "记录转账"
+        this == Direction.REFUND -> "保存退款"
+        this == Direction.INCOME && pending -> "保存为待到账"
+        else -> "记录$label"
+    }
+
 @Composable
 fun EntryEditor(route: String) {
     val s = app
@@ -291,7 +301,10 @@ fun EntryEditor(route: String) {
             latest.edit(e, *keepRate.toTypedArray())
         }
     }
-    Editor(title, f, if (posting) "确认到账" else "保存", !transfer || dst != null, ::save) {
+    val action =
+        if (LocalAndroid.current) dir.entryAction(kind, f.flag("pending"))
+        else if (posting) "确认到账" else "保存"
+    Editor(title, f, action, !transfer || dst != null, ::save) {
         if (!fixed) {
             Segment(dirs.map { it.label }, dirs.indexOf(dir)) { index ->
                 val choice = dirs[index]

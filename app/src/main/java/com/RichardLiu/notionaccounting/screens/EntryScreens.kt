@@ -3,6 +3,7 @@ package com.RichardLiu.notionaccounting
 import accounting.model.*
 import accounting.ui.choices
 import accounting.ui.codes
+import accounting.ui.entryAction
 import accounting.ui.occurrence
 import accounting.ui.options
 import accounting.ui.pickPrice
@@ -337,7 +338,10 @@ internal fun GlassPage.entryEditorScreen() {
             }
         }
     }
-    commitButton(if (posting) "确认到账" else "保存", enabled = !transfer || movement != null) {
+    commitButton(
+        direction.entryAction(kind, f.flag("pending")),
+        enabled = !transfer || movement != null,
+    ) {
         val amount = f.amount("amount", from.currency)
         // Read the final IME text again if a tap precedes the next display frame.
         val settled = movement?.let { Transfer(from, it.target, payer, f, b, day) }

@@ -25,7 +25,7 @@ internal fun GlassPage.quickScreen() {
         }
     }
     if (s.demo) {
-        line("示例账本", "退出体验", icon = "Star", tone = "orange") { s.demoMode(false) }
+        line("示例账本", "退出体验", icon = "Star", plain = true) { s.demoMode(false) }
     } else if (s.legacyLink == null && s.previousNotion.found && s.connection == null) {
         line("恢复旧版 Notion 配置", icon = "Cloud", tone = "blue") {
             s.host.open("connect/legacy", "旧库检查", true)
@@ -43,8 +43,8 @@ internal fun GlassPage.quickScreen() {
             recurring + book.entries.count { it.pending && it.date <= day }
         }
     if (count > 0)
-        line("核对到账", "$count 笔", icon = "Clock", tone = "green") {
-            s.host.open("plans", "计划", false)
+        line("核对到账", "$count 笔", icon = "Clock", tone = "orange") {
+            s.host.open("plans", "收入计划", false)
         }
     sticky(if (s.saving) "保存中" else form.label, if (form.expense) "blue" else "green", form.ready) {
         form.submit()

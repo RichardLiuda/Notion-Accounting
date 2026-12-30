@@ -95,7 +95,8 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
             val index = value.toIntOrNull() ?: -1
             val title =
                 when {
-                    key == "page" -> page.title
+                    key == "page" ->
+                        if (page.loading) "${page.title}，$LOADING_LEDGER" else page.title
                     key == "back" && value == "submenu" -> "返回更多操作"
                     key == "back" ->
                         if (page.nested || page.model.modal != null && page.overlayVisible) "返回"

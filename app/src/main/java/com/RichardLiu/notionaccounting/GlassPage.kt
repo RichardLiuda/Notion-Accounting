@@ -7,6 +7,7 @@ import accounting.model.monthStart
 import accounting.model.shift
 import accounting.model.weekStart
 import accounting.ui.LedgerSession
+import accounting.ui.Pages
 import accounting.ui.Symbol
 import accounting.ui.categorySymbol
 import androidx.compose.runtime.*
@@ -135,6 +136,7 @@ internal class GlassPage(
     private val activeOverlay: GlassOverlay? = memory.overlay,
 ) {
     val overlayVisible = activeOverlay != null
+    val loading = model.session.book == null && !model.session.failure
     val commandMenu = activeOverlay is GlassOverlay.Commands
     val commandMenuChanged
         get() = commandMenu != (memory.overlay is GlassOverlay.Commands)
@@ -281,6 +283,41 @@ internal class GlassPage(
 
     fun section(title: String) = row("section", title)
 
+    // Use the same measurement paths as the live page. No input, event or amount is sent to UiUi.
+    fun loadingRows() {
+        fun placeholder(kind: String, flags: String = "", extras: Int = 0) =
+            row(
+                kind,
+                "",
+                flags = if (flags.isEmpty()) "skeleton" else "skeleton,$flags",
+                enabled = false,
+                extra = List(extras) { "" },
+            )
+        when (route) {
+            Pages.QUICK,
+            "quickTile" -> {
+                placeholder("direction")
+                placeholder("readout", "amount")
+                group { repeat(2) { placeholder("category") } }
+                if (route == "quickTile") placeholder("keypad")
+                placeholder("sticky")
+            }
+            Pages.REPORT,
+            Pages.BOOK -> {
+                if (route == Pages.REPORT) placeholder("segment")
+                placeholder("period", extras = 3)
+                placeholder("balance", extras = 2)
+                group { repeat(if (route == Pages.REPORT) 1 else 3) { placeholder("line") } }
+            }
+            else -> {
+                placeholder("toggle")
+                group { repeat(2) { placeholder("line") } }
+                placeholder("line")
+                group { repeat(4) { placeholder("line") } }
+            }
+        }
+    }
+
     fun hint(title: String, tone: String = "normal") = row("hint", title, tone = tone)
 
     fun gap(height: Int = 10) = row("gap", "", height.toString())
@@ -315,6 +352,7 @@ internal class GlassPage(
         tone: String = "normal",
         enabled: Boolean = true,
         plain: Boolean = false,
+        entryIcon: Boolean = false,
         action: (() -> Unit)? = null,
     ) =
         row(
@@ -324,7 +362,11 @@ internal class GlassPage(
             detail,
             icon,
             tone,
-            if (plain) "plain" else "",
+            buildList {
+                    if (plain) add("plain")
+                    if (entryIcon) add("entryIcon")
+                }
+                .joinToString(","),
             enabled,
             action = action?.let { click -> { _ -> click() } },
         )

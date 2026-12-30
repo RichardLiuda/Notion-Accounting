@@ -1,12 +1,13 @@
 package com.RichardLiu.notionaccounting
 
 import accounting.model.*
+import accounting.ui.canOfferConnection
 import accounting.ui.categorySymbol
 import accounting.ui.choices
 import accounting.ui.entrySyncStatus
+import accounting.ui.ledgerSyncNotice
 import accounting.ui.needsOriginalChoice
 import accounting.ui.options
-import accounting.ui.originalSummary
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -135,22 +136,19 @@ internal fun GlassPage.ledgerScreen() {
             }
         }
     }
-    if (filter.copy(type = "").active) {
-        line("已筛选 · ${rows.size} 笔", "清除", filter.text, "Filter", "blue", plain = true) {
+    if (rows.isNotEmpty() && filter.copy(type = "").active) {
+        line("已筛选 · ${rows.size} 笔", "清除筛选", filter.text, "Filter", "blue", plain = true) {
             s.search = Search()
             state.clear()
         }
     }
     if (s.demo) {
-        line("示例账本", "退出体验", icon = "Star", tone = "orange") { s.demoMode(false) }
+        line("示例账本", "退出体验", icon = "Star", plain = true) { s.demoMode(false) }
     } else {
-        val issues =
-            b.conflictCount +
-                b.documents.values.count { it.uncertainCreate } +
-                (s.originalQueue?.attention ?: 0)
+        val issues = s.syncIssues
         if (issues > 0 || s.lastError.isNotBlank()) {
             line(
-                if (issues > 0) "$issues 条同步记录待核对" else "同步暂停",
+                if (issues > 0) "$issues 条同步记录待核对" else "Notion 操作未完成",
                 detail = s.lastError,
                 icon = "Cloud",
                 tone = "orange",
@@ -179,7 +177,7 @@ internal fun GlassPage.ledgerScreen() {
                 if (next != null && next.due < s.day) "原定 ${next.expected.chineseDay()}" else ""
             line(name, "核对到账", detail, "Clock", "orange") {
                 when {
-                    count > 1 -> s.host.open("plans", "计划", false)
+                    count > 1 -> s.host.open("plans", "收入计划", false)
                     next != null -> s.host.open("receive/${next.key}", "确认到账", true)
                     else -> s.host.open("post/${pending.first().id}", "确认到账", true)
                 }
@@ -203,20 +201,20 @@ internal fun GlassPage.ledgerScreen() {
     if (rows.isEmpty()) {
         when {
             filter.active -> {
-                hint("没有匹配的流水。试试搜索全部日期，或放宽筛选条件。")
+                hint("没有匹配的流水")
                 action("清除筛选", "secondary") {
                     s.search = Search()
                     state.clear()
                 }
             }
             !current -> {
-                hint("这个月还没有流水。")
+                hint("这个月还没有流水")
                 action("返回本月", "secondary") { shiftPeriod(0) }
             }
             else -> {
-                hint("这个月还没有流水。离线也能记账。")
+                hint("本月还没有流水")
                 action("记一笔", icon = "Plus") { s.host.select(0) }
-                if (!s.demo && s.connection == null && !s.originalMode)
+                if (s.canOfferConnection)
                     line("连接 Notion", icon = "Cloud") {
                         s.host.open("sync", "Notion 同步", false)
                     }
@@ -231,18 +229,7 @@ internal fun GlassPage.ledgerScreen() {
             display.grouped,
         )
     }
-    if (s.originalMode) {
-        hint(if (s.busy) s.progress else s.originalSummary())
-    } else if (!s.demo && s.connection != null) {
-        val unsent = if (s.busy) 0 else b.unsent
-        hint(
-            when {
-                s.busy -> s.progress
-                unsent > 0 -> "本机已保存 · $unsent 条等待同步"
-                else -> "已同步到 Notion"
-            }
-        )
-    }
+    s.ledgerSyncNotice()?.let { hint(it) }
 }
 
 internal fun GlassPage.transactionList(
@@ -292,14 +279,16 @@ internal fun GlassPage.transactionList(
                             add("${from.name} → ${to.name}")
                             add(s.display(entry.received, to.currency, "+"))
                         } else add(from.name)
-                        if (entry.note.isNotBlank()) add(entry.note)
+                        if (entry.note.isNotBlank() && entry.note != entry.category) add(entry.note)
                     }
                     line(
                         name,
                         s.display(entry.minor, from.currency, sign),
                         detail.joinToString(" · "),
-                        if (refund) "Return" else categorySymbol(entry.category).name,
+                        if (entry.transfer) "Swap"
+                        else if (refund) "Return" else categorySymbol(entry.category).name,
                         tone,
+                        entryIcon = true,
                     ) {
                         s.host.open("entry/${entry.id}", "流水详情", false)
                     }
@@ -360,7 +349,7 @@ internal fun GlassPage.filterScreen(searching: Boolean) {
             state["status"] = it
         }
     }
-    action("重置", "secondary") {
+    action("重置筛选", "secondary") {
         state.clear()
         state["reset"] = "true"
     }

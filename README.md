@@ -2,11 +2,18 @@
 
 在 iPhone 和 Android 手机上离线记账，按实际到账日记录工资，用自己的 Notion 同步。打开应用就是「添加交易」。默认支出、吃饭，填金额后点「记一笔支出」即可。
 
-| Android · 快速记账 | Android · 记录 | Android · 深色模式 | iPhone · 快速记账 |
+| Android · 快速记账 | Android · 记录 | Android · 深色统计 | iPhone · 快速记账 |
 | --- | --- | --- | --- |
-| ![UiUi 添加交易](docs/screens/android-quick.png) | ![核对收支与结余](docs/screens/android-ledger.png) | ![夜间使用的玻璃界面](docs/screens/android-dark.png) | ![iPhone 快速添加](docs/screens/ios-quick.png) |
+| ![UiUi 添加交易](docs/screens/android-quick.png) | ![核对收支与结余](docs/screens/android-ledger.png) | ![深色模式下的期间结余与支出趋势](docs/screens/android-dark.png) | ![iPhone 快速添加](docs/screens/ios-quick.png) |
 
 截图取自模拟器，使用虚构账目。iPhone 和 Android 手机按竖屏设计。桌面端暂缓。
+
+### Android 2.3.5 记录、统计与设置
+
+- **快速记账**　添加页保留原有布局。首次打开本地账本时，输入区和底部按钮会先留出位置。同步期间仍可查看已有流水。
+- **查账**　点一行流水查看详情。筛选面板底部会显示符合条件的笔数。在「统计」点「全部明细」这一行可查看当前期间的流水。日期旁的快捷按钮随期间显示「今天」「本周」「本月」或「今年」。
+- **管理分类**　在「设置 → 收支分类」选中一项，再点底部的停用按钮。再次点选中行或按系统返回可取消。停用不影响历史流水，添加同名分类可重新启用。
+- **查看状态**　「已关闭」「本机记账」等状态使用灰色。付款提醒已开启却缺少权限、Notion 同步未完成或有待核对记录时，界面会突出提示。[两套 Android 界面的验证记录](docs/移动端验证.md#android-235)
 
 ### Android 2.3.4 记录菜单
 
@@ -32,7 +39,7 @@
 
 - **滚动查看**　上滑时，列表滑到标题和工具按钮下方的部分会[逐渐模糊](docs/screens/android-scroll-edge.png)，下拉回到顶部时恢复清晰。高对比度下使用实色背景。
 - **按日期查账**　在液态玻璃模式下打开「统计 → 自选」。点[日历](docs/screens/android-range.png)上的开始日后，再点结束日。用箭头跨月，或点年月标题调出[年月滚轮](docs/screens/android-range-wheels.png)。要改某一端，先点上方对应的日期。
-- **快速选取**　可直接选昨天、今天、近 7 天或近 30 天。近 7 天和近 30 天都包含今天。点「应用」才会更新统计，结束日早于开始日时会提示修正。
+- **快速选取**　可直接选昨天、今天、近 7 天或近 30 天。近 7 天和近 30 天都包含今天。点「应用日期范围」才会更新统计，结束日早于开始日时会提示修正。
 - **退出编辑**　没改内容可直接关闭。有改动时，点右上角关闭、下拉关闭或用系统返回，都在[同一个弹窗](docs/screens/android-draft-exit.png)选择「保留草稿」「放弃草稿」或「继续编辑」。保留的表单草稿只在本次应用进程中有效。放弃草稿不会删除已保存的流水。
 
 ### Android 记录与返回
@@ -72,14 +79,14 @@
 1. 在「添加」选择支出或收入、输入金额，可改分类、补备注或切换账户。保存成功后回到默认支出状态，适合连续输入。需指定日期、汇率、外币原价或待到账时，打开「详细记账」。在 Android 的 UiUi 界面可点右上角的铅笔图标进入。已填的内容会带入编辑器，已有草稿时优先打开草稿。
 2. 默认本位币为 CNY，初始账户为现金。可在「设置 → 账本设置」调整币种、账本时区和每周起始日。已有历史流水时，更换本位币会先展示重算结果，再另存独立账本。
 3. 在「设置 → 账户 → 添加账户」设置名称、币种、期初余额和起算日。同一张卡持有多种外币时，按币种分别建同名账户。起算日前的流水保留在报表里，余额从起算日开始计算。
-4. 在「设置 → 计划 → 添加周期收入」设置名称、金额、收款账户、频率和起止日。可以每周、每两周、每月、每月末或每年发薪。31 日遇到短月按月末计算，下个月回到原定日期。
+4. 在「设置」打开「收入计划」（iPhone 上为「计划」），点「添加周期收入」设置名称、金额、收款账户、频率和起止日。可以每周、每两周、每月、每月末或每年发薪。31 日遇到短月按月末计算，下个月回到原定日期。
 5. 在「统计」切换日、周、月、年或自选期间。按日期或分类查看明细。误删可到「设置 → 最近删除」恢复。
 
 「体验示例账本」内的记账改动只在此次体验中有效。退出后回到自己的账本。
 
 ### 工资如何计入收入
 
-- 单笔收入可以先标为「待到账」。周期计划会生成待办，到期提醒不会自动增加余额。未允许通知时，仍能在「计划」中核对。
+- 单笔收入可以先标为「待到账」。周期计划会生成待办，到期提醒不会自动增加余额。未允许通知时，仍能打开收入计划核对。
 - 确认时填写实收日期、金额、账户和汇率。跨月到账计入实际收款月份。可以分次领取、延期、跳过本期或结清差额。
 - 如果已手工记过，选择「关联已有流水」。解除关联保留原流水，撤销实收会改变余额。关联退款在退款日冲减对应支出。
 - 在「设置 → 隐藏金额」可遮住浏览时的金额。编辑时会显示原始金额。
@@ -133,7 +140,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 | 用途 | 构建方法 | 安装效果 |
 | --- | --- | --- |
-| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.3.4-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.3.5-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
 | 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion Accounting Preview」，数据独立 |
 | 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
 

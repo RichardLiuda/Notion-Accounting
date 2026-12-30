@@ -80,6 +80,23 @@ class LedgerSession(
         if (originalMode && link != null) book?.originalQueue(link) else null
     }
 
+    // Settings and the ledger share this count. Reuse it across selection and scroll changes.
+    val syncIssues by derivedStateOf {
+        val b = book ?: return@derivedStateOf 0
+        b.conflictCount +
+            b.documents.values.count { it.uncertainCreate } +
+            (originalQueue?.attention ?: 0)
+    }
+
+    val pendingSync by derivedStateOf {
+        when {
+            demo -> 0
+            originalMode -> originalQueue?.pending ?: 0
+            connection != null -> book?.unsent ?: 0
+            else -> 0
+        }
+    }
+
     var previousNotion by mutableStateOf(PreviousNotion())
         private set
 
@@ -470,6 +487,7 @@ class LedgerSession(
             else withCredential("ledger", requireNotNull(token)) { write() }
         }
         if (!same) {
+            lastError = ""
             rollbackAvailable = true
             // A book replacement disables sync. Only an explicit disconnect forgets the
             // legacy credential. Reconnecting still requires a read-only check and confirmation.
@@ -541,7 +559,7 @@ class LedgerSession(
 
     fun restore() {
         val archive = preview ?: return
-        network("正在恢复本地账本") {
+        network("正在恢复本地账本", notion = false) {
             replaceBook(archive)
             host.close()
             notifyUser("已恢复到本机，重新连接后可继续同步")

@@ -188,7 +188,7 @@ internal fun GlassPage.planEditorScreen(id: String) {
             }
         }
     }
-    commitButton {
+    commitButton(if (old == null) "创建收入计划" else "保存计划") {
         val plan =
             Plan(
                 id = f["id"],
@@ -344,7 +344,11 @@ internal fun GlassPage.receiptScreen(key: String) {
             }
         }
         line(if (due.paid > 0) "结清剩余差额" else "跳过本期", tone = "danger", plain = true) {
-            confirm("结束本期待办？", "已有收入会保留，未到账部分不会计入收支。") {
+            confirm(
+                "结束本期待办？",
+                "已有收入会保留，未到账部分不会计入收支。",
+                if (due.paid > 0) "结清剩余差额" else "跳过本期",
+            ) {
                 s.save(after = f::discard) {
                     require(it.occurrence(key) == due) { "本期已有变化，请重新核对" }
                     it.edit(Decision(key, if (due.paid > 0) Resolution.SETTLE else Resolution.SKIP))

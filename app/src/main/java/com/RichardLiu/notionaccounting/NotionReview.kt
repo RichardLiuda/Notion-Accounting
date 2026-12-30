@@ -53,8 +53,8 @@ internal fun GlassPage.reviewScreen() {
             segment(form.counts, if (issues) 1 else 0) { form.showIssues(it == 1) }
         if (batch.issues.isNotEmpty()) {
             if (issues) {
-                section("待处理 · ${batch.issues.size} 笔")
-                hint("${form.reasonSummary}。点一笔核对，暂不计入余额。", "orange")
+                if (batch.ready.isEmpty()) section("待处理 · ${batch.issues.size} 笔")
+                hint("${form.reasonSummary}。核对前不计入余额。", "orange")
             } else {
                 hint("本次跳过 ${form.reasonSummary}。", "orange")
             }
@@ -148,7 +148,11 @@ internal fun GlassPage.claimsScreen(key: String) {
         return
     }
     fun resolve(keep: String?) {
-        confirm("确认处理方式？", if (keep == null) "每笔收入都将计入余额。" else "其余记录移至最近删除，可恢复。") {
+        confirm(
+            "确认处理方式？",
+            if (keep == null) "每笔收入都将计入余额。" else "其余记录移至最近删除，可恢复。",
+            if (keep == null) "全部入账" else "仅保留所选收入",
+        ) {
             s.save { latest ->
                 require(latest.receiptConflicts[key] == rows) { "冲突有变化，请重新核对" }
                 latest.resolveInstallments(key, keep)
