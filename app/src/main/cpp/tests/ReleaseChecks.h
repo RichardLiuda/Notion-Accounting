@@ -127,3 +127,64 @@ void releaseDuringRebind() {
     require(s.events.size() == 1 && s.events[0].key == "paid" && s.events[0].value == "1",
             "reused switch fired a stale or duplicate value");
 }
+
+// The date selector stays put while every section beneath it slides, including
+// the *other* segmented control. Re-enter layout before that slide completes.
+void rapidSections(Scene &s, Page report, Page book) {
+    report.header.extras = book.header.extras = {"0", "0", "", "1/false"};
+    report.rows.push_back({"section", "rank", "分类排行"});
+    s.show(report);
+    // The leftmost hit rect clips against the viewport on a negative slide.
+    // Track the centre divider using the second segment's leading edge.
+    const auto initial = s.node("direction", "1").bounds;
+    const auto period = s.node("period", "0").bounds;
+    auto offset = [&] { return s.node("direction", "1").bounds.origin.x - initial.origin.x; };
+    auto select = [&](size_t row, int index, int ticks) {
+        auto &item = report.rows[row];
+        const auto value = std::to_string(index);
+        const auto b = s.node(item.key, value).bounds;
+        const ipr::Point center{b.origin.x + b.size.width / 2, b.origin.y + b.size.height / 2};
+        s.events.clear();
+        s.sample(PointerPhase::Began, center, 1);
+        s.sample(PointerPhase::Ended, center, 0);
+        require(s.events.size() == 1 && s.events.front().key == item.key && s.events.front().value == value,
+                "interrupted segment ignored or duplicated a selection");
+        item.value = value;
+        s.ledger.update(report);
+        s.advance(ticks);
+        require(!s.ledger.hasPendingPage(), "rapid selection left an unapplied page");
+    };
+
+    select(1, 0, 2);
+    const auto first = offset();
+    require(first < -1 && first >= -26.01, "date change lost the slide");
+    // A fresh calculation is independent of the gesture. Keep the partial
+    // slide when a retained group gets new bounds and its neighbours move.
+    report.rows[3].value = "30";
+    report.rows[2].title = "2026年12月30日";
+    s.ledger.update(report);
+    s.advance(2);
+    require(offset() > first && offset() < 0, "model refresh restarted or cancelled the slide");
+    for (int i = 0; i < 4; ++i) {
+        for (const int index : {1, 2, 3, 2, 1, 0}) {
+            select(1, index, 1 + i);
+            require(std::abs(offset()) <= 26.01, "consecutive slides accumulated translation");
+            require(s.node("period", "0").bounds == period, "report selector moved with the data");
+        }
+    }
+    select(4, 1, 2);
+    select(4, 0, 2);
+    select(1, 3, 1);
+    s.ledger.update(book);
+    s.advance(2);
+    s.ledger.update(report);
+    s.advance(2);
+    require(std::abs(offset()) < .01, "cached tab restored a stale offset");
+    s.advance(60);
+    s.validateComposition();
+    s.tap("month", "2");
+    report.reduceMotion = true;
+    s.show(report);
+    select(1, 2, 1);
+    require(std::abs(offset()) < .01, "reduced motion should not translate the report");
+}

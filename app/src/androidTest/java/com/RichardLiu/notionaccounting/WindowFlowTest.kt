@@ -1,7 +1,9 @@
 package com.RichardLiu.notionaccounting
 
 import accounting.model.Direction
+import accounting.model.Range
 import accounting.model.importLegacy
+import accounting.ui.span
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.content.pm.ActivityInfo
@@ -599,6 +601,99 @@ class WindowFlowTest {
         }
     }
 
+    private fun seedLargeReport(scenario: ActivityScenario<WindowTestActivity>) {
+        val rows = syntheticReviewRows()
+        scenario.onActivity { activity ->
+            activity.model.session.save(close = false) { initial ->
+                val pending = initial.edit(*rows.toTypedArray())
+                pending.importLegacy(
+                    rows.take(1959),
+                    pending.activeAccounts.first(),
+                    Direction.EXPENSE,
+                )
+            }
+        }
+        waitFor("1959 entries and 10 outstanding reviews") {
+            var ready = false
+            scenario.onActivity { activity ->
+                val session = activity.model.session
+                ready =
+                    !session.saving &&
+                        session.current.entries.size == 1959 &&
+                        session.current.legacy.size == 10
+            }
+            ready
+        }
+    }
+
+    @Test
+    fun rapidReportRangesKeepRenderingAndAcceptTheNextTap() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            var native = false
+            scenario.onActivity { native = it.window.decorView.nativeSurface() }
+            org.junit.Assume.assumeTrue("Requires UiUi content transitions", native)
+            seedLargeReport(scenario)
+            tap("统计")
+            await("期间明细")
+            val ranges = listOf(Range.DAY, Range.WEEK, Range.MONTH, Range.YEAR)
+            val periods = ranges.map { await(it.label, true, true) }
+            val records = await("记录", true, true)
+            val rounds =
+                InstrumentationRegistry.getArguments()
+                    .getString("rangeRounds")
+                    ?.toIntOrNull()
+                    ?.coerceIn(1, 10) ?: 3
+            // Keep the same coordinates and do not wait for UiUi, accessibility, or
+            // another frame between taps. A full settle would hide this failure.
+            repeat(rounds) {
+                for (index in listOf(0, 1, 2, 3, 2, 1, 0, 3)) tap(periods[index])
+            }
+            var title = ""
+            waitFor("last report range") {
+                var ready = false
+                scenario.onActivity {
+                    val session = it.model.session
+                    ready = session.range == Range.YEAR
+                    title = session.span().label
+                }
+                ready
+            }
+            await(title)
+            await("支出趋势")
+            noCaptureError()
+            // Also exercise the second segment with changing chart height.
+            val income = await("收入", true, true)
+            val expense = await("支出", true, true)
+            repeat(4) {
+                tap(income)
+                tap(expense)
+            }
+            tap(income)
+            await("这个期间还没有已折算收入。")
+            tap(expense)
+            await("支出趋势")
+            // Leave while the lower blocks are still moving and restore the cached tab.
+            tap(periods[0])
+            tap(records)
+            await("搜索流水", true)
+            tap("统计")
+            await("期间明细")
+            var day = ""
+            scenario.onActivity {
+                assertEquals(Range.DAY, it.model.session.range)
+                assertFalse(it.model.session.incomeChart)
+                day = it.model.session.span().label
+                assertTrue(it.window.decorView.nativeSurface())
+                assertTrue(it.model.useGlass)
+                assertEquals(1959, it.model.session.current.entries.size)
+                assertEquals(10, it.model.session.current.legacy.size)
+            }
+            await(day)
+            noCaptureError()
+        }
+    }
+
     @Test
     fun revisitTabsAfterLargeImport() {
         // WindowTestActivity owns a fresh, disposable database. Keep a full month of records
@@ -610,30 +705,9 @@ class WindowFlowTest {
                 ?.coerceIn(2, 8) ?: 2
         ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
             await("记一笔支出")
-            val rows = syntheticReviewRows()
             var native = false
-            scenario.onActivity { activity ->
-                native = activity.window.decorView.nativeSurface()
-                activity.model.session.save(close = false) { initial ->
-                    val pending = initial.edit(*rows.toTypedArray())
-                    pending.importLegacy(
-                        rows.take(1959),
-                        pending.activeAccounts.first(),
-                        Direction.EXPENSE,
-                    )
-                }
-            }
-            waitFor("1959 entries and 10 outstanding reviews") {
-                var ready = false
-                scenario.onActivity { activity ->
-                    val session = activity.model.session
-                    ready =
-                        !session.saving &&
-                            session.current.entries.size == 1959 &&
-                            session.current.legacy.size == 10
-                }
-                ready
-            }
+            scenario.onActivity { native = it.window.decorView.nativeSurface() }
+            seedLargeReport(scenario)
 
             fun visit(label: String, destination: String, index: Int) {
                 tap(label)

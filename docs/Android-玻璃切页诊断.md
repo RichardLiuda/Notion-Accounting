@@ -2,6 +2,24 @@
 
 适用于 Android 2.2.4 及以上版本。日志只写入 Android Logcat。应用不生成日志文件，也不上传日志。
 
+<a id="rapid-report"></a>
+
+## 连点统计周期后画面停止更新
+
+在独立 Dev 的示例账本打开「统计」，快速点日、周、月、年，再反向点几次。对照选中的周期、下方日期和图表。接着在切换动画中点一次「记录」，再返回「统计」。检查日期是否保留、收支选项是否还在原位，以及底栏能否响应第一次点击。
+
+在 Android Studio 的 Logcat 选择本次启动的应用进程，同时看 `tag:NAGlass` 和 `tag:IPR`。同页改周期不会为每次点击分配新的 `nav`。需要跟踪每次输入时，按下文开启逐帧日志。
+
+| 观察到的日志 | 如何判断 |
+| --- | --- |
+| `page=report` 和 `stage=frame` 的序号增长，偶尔出现 `submitted=0` | UiUi 可以只推进动画时钟或检查上一帧，单个零值不足以判断卡死。检查操作后是否仍有新的非零提交编号。 |
+| `Frame tick failed: frame can only be set with an identity transform` 连续出现，期间没有新帧提交 | 2.3.1 的复现特征。动画中的内容块仍带有平移，下一次布局却调用了要求变换为单位矩阵的 `setFrame`。触摸和布局可能同时报错。 |
+| `stage=renderer reason=frameContract` 后出现 `mode=compose fallback=true` | 2.3.2 起，Android 宿主遇到帧处理逻辑异常时退出本次渲染会话。主界面保留导航和表单，使用 Compose 继续操作。可在「设置 → 液态玻璃」重试。正常连点不应走到这里。 |
+
+[内容布局](../app/src/main/cpp/GlassLedger.cpp)在有变换时更新基础尺寸和中心，保留控件自己的动画。新的切换只结束上一次内容区的位移和淡入，切页前也会结束它们。[Android 帧异常处理](../app/src/main/cpp/UiUiFrameFailure.cmake)将逻辑异常交给已有的 JNI 失败回调，不记录异常正文。更新 UiUi 时需复核宿主的异常处理和 CMake 替换位置。
+
+自动回归可运行 [WindowFlowTest.rapidReportRangesKeepRenderingAndAcceptTheNextTap](../app/src/androidTest/java/com/RichardLiu/notionaccounting/WindowFlowTest.kt)。仅在支持 UiUi 的专用设备上用 `-e rangeRounds 10` 连续切换 80 次。另用 [rapidSections](../app/src/main/cpp/tests/ReleaseChecks.h) 检查连续触摸之间只推进 1 到 4 帧、途中刷新数据以及恢复缓存页面时的位置。参见[2.3.2 验证记录](移动端验证.md#android-232)。
+
 ## 在 Android Studio 调试 2.3.1
 
 ### 分段文字、松手回弹和记录菜单

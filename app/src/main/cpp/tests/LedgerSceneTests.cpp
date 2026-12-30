@@ -1204,6 +1204,7 @@ void periods(Scene &s) {
                  summary,
                  {"segment", "direction", "", "0", "", "", "", "tap", "", {"支出", "收入"}},
                  {"chart", "chart", "支出趋势", "", "", "", "blue", "", "", {"1", "50", "2", "0"}}}};
+    rapidSections(s, report, history);
     s.show(report);
     s.checkButtonIcon("detail");
     s.tap("period", "1");

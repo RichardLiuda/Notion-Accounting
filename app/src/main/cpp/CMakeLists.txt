@@ -19,6 +19,7 @@ add_subdirectory("${DEPS}/UiUi" "uiui" EXCLUDE_FROM_ALL)
 include(UiUiNavigation.cmake)
 
 if(ANDROID)
+    include(UiUiFrameFailure.cmake)
     include(IPRPresentation.cmake)
     include(IPRAtlas.cmake)
     include(IPRInterpolatedText.cmake)

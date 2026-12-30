@@ -247,7 +247,25 @@ struct Block {
 
     void mount(const ViewPtr &parent, const Style &style, const std::string &focus) {
         if (surface.outer) {
-            surface.outer->setFrame(frame);
+            // A retained section may still be translating when another segment,
+            // a model update or a scroll changes its layout. UiUi forbids setting
+            // frame during a transform. Move its base geometry independently of
+            // the offset being presented, keeping the bounds origin and anchor.
+            const auto &view = surface.outer;
+            if (view->transform() == ipr::Transform3D{}) {
+                view->setFrame(frame);
+            } else {
+                auto bounds = view->bounds();
+                if (bounds.size != frame.size) {
+                    bounds.size = frame.size;
+                    view->setBounds(bounds);
+                }
+                const auto anchor = view->outermostLayer()->anchorPoint();
+                const ipr::Point center{frame.origin.x + frame.size.width * anchor.x,
+                                        frame.origin.y + frame.size.height * anchor.y};
+                if (view->center() != center)
+                    view->setCenter(center);
+            }
             surface.outer->setHidden(false);
             return;
         }
@@ -380,6 +398,9 @@ class Body final : public View, public ScrollViewDelegate {
             }
         }
         if (reset || changedRoute) {
+            // Never cache an interrupted entrance with a translated hit area.
+            sectionMotion_.finish();
+            movingAfter_.clear();
             if (!reset && !scope.empty() && fillTabs_ && !needsMeasure_ && tab_ > 0 && tab_ < 4 &&
                        (route_ == "book" || route_ == "report" || route_ == "settings") &&
                        rows_.size() <= 256 && std::none_of(rows_.begin(), rows_.end(), [](const Row &row) {
@@ -799,6 +820,10 @@ class Body final : public View, public ScrollViewDelegate {
         mountedEnd_ = stop;
         rebindVisible_ = false;
         if (!movingAfter_.empty()) {
+            // UiUi adds affine animations together. Retire just the previous
+            // section slide, leaving segment tracking and control springs live.
+            const bool interrupted = sectionMotion_.isRunning();
+            sectionMotion_.finish();
             bool following = false;
             std::vector<ViewPtr> sections;
             for (size_t i = 0; i < stop; ++i) {
@@ -812,12 +837,12 @@ class Body final : public View, public ScrollViewDelegate {
             if (!sections.empty()) {
                 const auto rtl = effectiveUserInterfaceLayoutDirection() ==
                                  UserInterfaceLayoutDirection::RightToLeft;
-                const double delta = (rtl ? -1 : 1) * slide_ * 26;
+                const double delta = (rtl ? -1 : 1) * slide_ * (interrupted ? 10 : 26);
                 for (const auto &section : sections) {
                     section->setTransform(ipr::Transform3D::translation(delta, 0));
-                    section->setAlpha(.18);
+                    section->setAlpha(interrupted ? .72 : .18);
                 }
-                View::animate(.24, [sections = std::move(sections)] {
+                sectionMotion_ = View::animate(interrupted ? .16 : .24, [sections = std::move(sections)] {
                     for (const auto &section : sections) {
                         section->setTransform({});
                         section->setAlpha(1);
@@ -952,6 +977,7 @@ class Body final : public View, public ScrollViewDelegate {
     Style style_;
     std::string route_, focus_;
     std::string movingAfter_;
+    ViewAnimation sectionMotion_;
     int slide_ = 0;
     int tab_ = -1;
     bool layingOut_ = false, fillTabs_ = false, needsMeasure_ = true, reveal_ = false;
