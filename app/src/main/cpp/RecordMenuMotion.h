@@ -51,14 +51,6 @@ inline ipr::Size recordLensSize(ipr::Size bounds, const ipr::Rect &button, const
     return {bounds.width, std::min(bounds.height, std::ceil(bottom + margin))};
 }
 
-// Keep the list, touch-continuation and submenu timers on real time. Only
-// the records button's two liquid shapes and tint share this faster clock.
-// The first tick has no previous timestamp. Start with a visible spring
-// sample instead of submitting an expensive frame identical to the button.
-inline double recordMotionStep(double delta, bool first, bool closing) {
-    return (first ? 1.0 / 60 : delta) * (closing ? 2.5 : 1.7);
-}
-
 // UiUi also tracks hidden portal springs. Their numerical tails can outlive
 // the visible morph by a second. Inspect both shapes in window points, so a
 // reversal or the first zero crossing of the spring cannot remove live glass.

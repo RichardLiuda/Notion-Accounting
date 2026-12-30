@@ -17,6 +17,21 @@ class RecordMenu final {
     static constexpr std::string_view submenuPrefix = "ledger.records.submenu.";
 
   public:
+    static bool isReturning(const std::shared_ptr<MenuView> &view) {
+        return view && view->isDismissing() && view->menu() &&
+               view->menu()->identifier().starts_with("ledger.records.");
+    }
+
+    static void finishReturn(const std::shared_ptr<Window> &window) {
+        if (!window)
+            return;
+        for (const auto &child : window->subviews()) {
+            auto view = std::dynamic_pointer_cast<MenuView>(child);
+            if (isReturning(view))
+                view->dismiss(Reason::Programmatic, false);
+        }
+    }
+
     static std::unique_ptr<RecordMenu> present(const std::shared_ptr<NavigationBar> &bar,
                                                Rect source, const Style &style, const Page &page) {
         // Keep the scrollable, opaque selector when contrast takes priority.
@@ -99,16 +114,19 @@ class RecordMenu final {
         // deliver a second tap to the still-visible transaction underneath.
         result->shield_ = std::make_shared<View>();
         result->shield_->setFrame(window->bounds());
-        window->addSubview(result->shield_);
         const auto id = style.reduced ? "ledger.records.reduced" : "ledger.records.full";
         result->item_->setAction({});
         result->item_->setMenu(Menu::create({}, {}, id, MenuOptions::None, std::move(sections)));
         button->sendActionsForControlEvents(ControlEvent::PrimaryActionTriggered);
         result->item_->setAction([send = style.send, key] { send(Node{key, {}, {}}); });
-        for (const auto &child : window->subviews()) {
-            auto view = std::dynamic_pointer_cast<MenuView>(child);
+        const auto children = window->subviews();
+        for (size_t i = 0; i < children.size(); ++i) {
+            auto view = std::dynamic_pointer_cast<MenuView>(children[i]);
             if (!view || view->menu() != result->item_->menu())
                 continue;
+            // NavigationBar can reuse a still-collapsing menu in place. The
+            // new shield must be below it even when no new view was added.
+            window->insertSubview(result->shield_, i);
             result->view_ = view;
             result->setTypeScale(style.scale);
             // UiUi invokes a selection as dismissal begins. Keep its shield
@@ -204,8 +222,10 @@ class RecordMenu final {
     }
 
     bool scroll(bool forward) {
+        if (!mounted() || moving())
+            return false;
         const auto list = view_->currentListView();
-        if (moving() || !mounted() || !list || !list->isUserInteractionEnabled() || !list->scrollsContent())
+        if (!list || !list->isUserInteractionEnabled() || !list->scrollsContent())
             return false;
         auto elements = list->highlightableElements();
         if (!forward)
@@ -229,6 +249,12 @@ class RecordMenu final {
         view_->setDidDismiss({});
         shield_->removeFromSuperview();
         item_->setMenu({});
+        // The window retains the non-interactive view until finishDismissal.
+        // Release the adapter now so a new page can bind immediately and the
+        // bar can reverse the live morph on a second tap. The old destructor
+        // must neither force the animation to end nor clear a replacement.
+        view_.reset();
+        item_.reset();
         return true;
     }
 

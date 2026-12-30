@@ -934,7 +934,19 @@ class WindowFlowTest {
                     it.model.open("originalConflict/${doc.id}", "选择流水版本", true)
                 }
                 await("保留本机版本")
-                tap("使用 Notion 版本")
+                // Compose exposes the label before the sheet has finished sliding.
+                // Keep the real touch, but don't aim it at a moving button.
+                var choice = Rect()
+                var stable = 0
+                waitFor("Notion action at a stable position") {
+                    val bounds = Rect()
+                    find(automation.rootInActiveWindow, "使用 Notion 版本", true)
+                        ?.getBoundsInScreen(bounds)
+                    stable = if (!bounds.isEmpty && bounds == choice) stable + 1 else 0
+                    choice = bounds
+                    stable >= 2
+                }
+                tap(choice)
                 // Pause is intentionally disabled while the automatic sync is re-checking
                 // the choice. Wait for its actual receipt and verify the persisted result.
                 waitFor("automatic sync confirmed only the chosen amount") {

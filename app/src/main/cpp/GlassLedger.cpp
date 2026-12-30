@@ -532,7 +532,41 @@ class Body final : public View, public ScrollViewDelegate {
         if (settled_ == settled)
             return;
         settled_ = settled;
+        if (!settled)
+            setMenuBackdrop(false);
         updateBackdrop();
+    }
+
+    // Reuse the opaque page below the toolbar while the glass menu is up.
+    // The button and its morph remain live. A change anywhere in the page
+    // (including a still-settling control) refreshes the output. Remove the
+    // private view when input returns, even if the lens is still closing.
+    void setMenuBackdrop(bool enabled) {
+        if (!settled_)
+            enabled = false;
+        if (enabled == bool(menuBackdrop_))
+            return;
+        auto source = layer();
+        if (enabled) {
+            menuBackdrop_ = std::make_shared<View>();
+            menuBackdrop_->setUserInteractionEnabled(false);
+            addPrivateSubview(menuBackdrop_);
+            menuBackdrop_->setFrame(bounds());
+            source->setIsolatesCompositing(true);
+            source->setCompositesInParent(false);
+            auto output = std::make_shared<ipr::LayerOutput>(source, ipr::LayerOutputUpdateMode::Manual);
+            menuBackdrop_->layer()->setContent(std::make_shared<ipr::LayerOutputContent>(output));
+            source->addRenderingObserver(this, [weak = std::weak_ptr(output)](auto &, auto) {
+                if (auto current = weak.lock())
+                    current->requestUpdate();
+            });
+        } else {
+            source->removeRenderingObserver(this);
+            source->setIsolatesCompositing(false);
+            source->setCompositesInParent(true);
+            menuBackdrop_->removeFromSuperview();
+            menuBackdrop_.reset();
+        }
     }
 
     void focus(const std::string &key) {
@@ -626,6 +660,8 @@ class Body final : public View, public ScrollViewDelegate {
             ++stats->layouts;
         View::layoutSubviews();
         const auto b = bounds();
+        if (menuBackdrop_)
+            menuBackdrop_->setFrame(b);
         if (b.size.width < 1 || b.size.height < 1)
             return;
         const auto safe = safeAreaInsets();
@@ -994,6 +1030,7 @@ class Body final : public View, public ScrollViewDelegate {
     std::shared_ptr<ScrollView> scroll_;
     std::shared_ptr<FloatingControls> floating_;
     ViewPtr cachedControls_;
+    ViewPtr menuBackdrop_;
     ViewPtr edge_;
     ViewPtr solidBar_;
     std::shared_ptr<ipr::GradientLayer> edgeFade_;
@@ -1062,6 +1099,10 @@ class Screen final : public ViewController {
             if (row.kind == "top")
                 controls.push_back(row);
         if (controls_ != controls || previous != page.header.key) {
+            // A tab switch reuses the navigation item, so UiUi won't get a
+            // stack change to retire a portal whose button is going away.
+            if (!controls_.empty())
+                RecordMenu::finishReturn(view()->window());
             controls_ = std::move(controls);
             std::vector<std::shared_ptr<BarButtonItem>> right;
             for (const auto &control : controls_) {
@@ -1353,6 +1394,10 @@ class GlassLedger::State final : public NavigationControllerDelegate,
                 using namespace uiui::detail::contextMenu;
                 for (const auto &child : main->window()->subviews()) {
                     if (auto history = std::dynamic_pointer_cast<ContextMenuView>(child)) {
+                        // A cancelled toolbar menu can still be drawing over
+                        // a new page. It no longer owns the next Back event.
+                        if (RecordMenu::isReturning(history))
+                            continue;
                         if (phase == BackPhase::Start)
                             return false;
                         history->dismiss(DismissalReason::Programmatic, motionAllowed);
@@ -1452,6 +1497,7 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             if (menu->close(!pending->reduceMotion, &*pending))
                 return true;
             menu.reset();
+            current()->body()->setMenuBackdrop(false);
         }
         if (!pending && requestedAlert) {
             auto owner = sheet ? sheet : main;
@@ -1491,6 +1537,8 @@ class GlassLedger::State final : public NavigationControllerDelegate,
                                       pending->reduceMotion};
                     menu = ChoiceMenu::present(window, anchor.bounds, style, *pending, main->navigationBar());
                     if (menu) {
+                        if (animated && header.has("commands"))
+                            current()->body()->setMenuBackdrop(true);
                         pending.reset();
                         return true;
                     }

@@ -177,22 +177,34 @@ ledger_navigation_source(Menus/ContextMenu/Internal/ContextMenuView.cpp
     }
     if (dismissing_) {
         if (!animated && (history || commands || usesBasicMorph())) {]=]
-[=[    const double delta = timestamp_ < 0 ? 0 : std::clamp(timestamp - timestamp_, 0.0, 0.1);]=]
-[=[    const bool recordMotion = morphing_ && menu_ && menu_->identifier() == "ledger.records.full";
-    const bool firstMotionFrame = timestamp_ < 0;
-    const double delta = timestamp_ < 0 ? 0 : std::clamp(timestamp - timestamp_, 0.0, 0.1);]=]
+[=[bool ContextMenuView::resumePresentation(std::shared_ptr<Menu> menu) {]=]
+[=[bool ContextMenuView::resumePresentation(std::shared_ptr<Menu> menu) {
+    if (menu && menu->identifier() == "ledger.records.reduced") {
+        return false;
+    }]=]
+[=[    dismissing_ = false;
+    setUserInteractionEnabled(true);]=]
+[=[    dismissing_ = false;
+    if (menu_ && menu_->identifier() == "ledger.records.full") {
+        // Keep the current spring and its velocity. Expose the new command
+        // list only once this presentation has actually reached its target.
+        presented_ = false;
+    }
+    setUserInteractionEnabled(true);]=]
 [=[    if (morphing_) {
         pending |= morph_.advance(delta);
         pending |= glassMaterial_.advance(delta, SpringTolerance::standard());
     }]=]
-[=[    bool recordAtRest = false;
+[=[    const bool recordMotion = morphing_ && menu_ && menu_->identifier() == "ledger.records.full";
+    bool recordAtRest = false;
     if (morphing_) {
-        const double step = recordMotion
-            ? ledger::recordMotionStep(delta, firstMotionFrame, dismissing_) : delta;
-        const bool moving = morph_.advance(step);
-        const bool tinting = glassMaterial_.advance(step, SpringTolerance::standard());
+        // Use UiUi's display time for the geometry, portals, tint and list.
+        // advance(0) also rebuilds the portal layers, so reuse this tick's
+        // result for the records menu instead of updating them twice.
+        const bool moving = morph_.advance(delta);
+        const bool tinting = glassMaterial_.advance(delta, SpringTolerance::standard());
         recordAtRest = recordMotion &&
-            ledger::recordMenuAtRest(morph_, dismissing_, source_.groupRect, menuFrame_);
+            (!moving || ledger::recordMenuAtRest(morph_, dismissing_, source_.groupRect, menuFrame_));
         if (recordAtRest && dismissing_) {
             // One teardown releases the portal, restores the source, drops the
             // input shield and delivers exactly one selection (or cancellation).
@@ -202,7 +214,7 @@ ledger_navigation_source(Menus/ContextMenu/Internal/ContextMenuView.cpp
         pending |= !recordAtRest && (moving || tinting);
     }]=]
 [=[    if (morphing_ && !dismissing_ && !morph_.advance(0)) {]=]
-[=[    if (morphing_ && !dismissing_ && (recordAtRest || !morph_.advance(0))) {]=])
+[=[    if (morphing_ && !dismissing_ && (recordMotion ? recordAtRest : !morph_.advance(0))) {]=])
 
 # UiUi's one-line menu row is 42 pt at the default content size. Keep a 44 pt
 # touch target for the ledger commands, even with the smallest Android font.

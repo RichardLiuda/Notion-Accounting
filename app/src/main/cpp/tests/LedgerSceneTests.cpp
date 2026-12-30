@@ -1,6 +1,7 @@
 // CPU-only scene tests for the Android UI. No Vulkan, activity or ledger storage.
 #include "GlassLedger.h"
 #include "CategoryPalette.h"
+#include "Source/Animation/Morph/MorphAnimationSettings/MorphAnimationSettings.h"
 #include "Source/Menus/ContextMenu/Internal/ContextMenuView.h"
 #include "Source/Views/NavigationBar/Internal/PlatterContainerView.h"
 #include "Source/Views/ScrollView/Internal/ScrollEdgeEffectView.h"
@@ -89,9 +90,9 @@ struct Scene {
         advance(4);
     }
 
-    void advance(int steps = 6) {
+    void advance(int steps = 6, double interval = 1. / 60) {
         while (steps--) {
-            time += 1. / 60;
+            time += interval;
             ledger.reconcile();
             scene->update(time);
             window->layoutIfNeeded();
@@ -125,7 +126,7 @@ struct Scene {
         if (output) {
             const auto node = frame.nodeID(output->sourceLayer());
             require(node != noNode && frame.composition().nodes[node].live == !reuse,
-                    "unexpected IPR routing for floating controls");
+                    "unexpected IPR routing for a captured layer");
         }
         for (NodeID id = 0; id < frame.nodes().size(); ++id)
             require(!frame.failed(id), "IPR rejected a layer dependency");
@@ -351,6 +352,15 @@ void actionMotion(Scene &s) {
 
 #include "ReleaseChecks.h"
 
+std::shared_ptr<ipr::LayerOutput> retainedOutput(const std::shared_ptr<View> &view) {
+    for (const auto &child : view->allSubviews()) {
+        auto image = std::dynamic_pointer_cast<ipr::LayerOutputContent>(child->layer()->content());
+        if (image && image->output()->sourceLayer() == view->layer())
+            return image->output();
+    }
+    return {};
+}
+
 void localBackdrops(Scene &s) {
     auto page = quick();
     s.show(page);
@@ -373,14 +383,7 @@ void localBackdrops(Scene &s) {
     require(!dock->hitTest({1, 1}), "empty margin swallowed a scroll gesture");
     const auto scroll = std::dynamic_pointer_cast<ScrollView>(container(s.node("amount")));
     require(scroll && scroll->topEdgeEffect().isHidden(), "extra blur below the navigation bar");
-    auto dockOutput = [&]() -> std::shared_ptr<ipr::LayerOutput> {
-        for (const auto &child : dock->allSubviews()) {
-            auto image = std::dynamic_pointer_cast<ipr::LayerOutputContent>(child->layer()->content());
-            if (image && image->output()->sourceLayer() == dock->layer())
-                return image->output();
-        }
-        return {};
-    };
+    auto dockOutput = [&] { return retainedOutput(dock); };
     auto cached = dockOutput();
     require(!dock->isHidden() && cached && cached->updateMode() == ipr::LayerOutputUpdateMode::Manual &&
                 !dock->layer()->compositesInParent(),
@@ -1052,6 +1055,51 @@ void recordTools() {
     require(source.size.width >= 44 && search.origin.x + search.size.width <= source.origin.x,
             "more and search overlap");
     const int baseline = visibleGlass(s.window);
+    const auto nav = std::dynamic_pointer_cast<NavigationController>(s.ledger.root());
+    const auto body = nav->topViewController()->view();
+    require(!retainedOutput(body), "idle records page retained an offscreen surface");
+    // Measure real UiUi presentation progress from its first timestamp.
+    // A synthetic 60 Hz head start or a scaled delta fails on both paths.
+    const auto &settings = detail::morph::MorphAnimationSettings::standard();
+    const auto opening = settings.spring(settings.mainEjectSpring);
+    const auto closing = settings.spring(settings.mainAbsorbSpring);
+    for (const int hz : {60, 90, 120}) {
+        const double interval = 1. / hz;
+        s.events.clear();
+        s.ledger.update(commands);
+        s.advance(1, interval);
+        const auto live = currentMenu();
+        require(live && live->presentationProgress() == 0, "menu skipped the button on its first frame");
+        s.advance(hz / 10, interval);
+        require(std::abs(live->presentationProgress() - opening.value(1, .1)) < .002,
+                "records menu ran ahead of the UiUi opening spring");
+        const auto backdrop = retainedOutput(body);
+        require(backdrop && !body->layer()->compositesInParent(), "records were drawn twice under the menu");
+        s.validateComposition(backdrop);
+        const auto revision = backdrop->updateRevision();
+        s.advance(hz / 2, interval);
+        require(backdrop->updateRevision() == revision, "menu morph kept invalidating the records backdrop");
+        s.validateComposition(backdrop, true);
+        body->layer()->setNeedsRedraw();
+        require(backdrop->updateRevision() > revision, "records update failed to refresh the menu backdrop");
+        s.validateComposition(backdrop);
+        require(live->isPresented(), "menu still waiting for invisible portals");
+        activate("back", 0);
+        s.ledger.update(book);
+        s.advance(1, interval);
+        require(!retainedOutput(body) && body->layer()->compositesInParent(),
+                "menu kept the page capture after cancellation");
+        require(!s.ledger.hasPendingPage() && s.node("search").bounds == search,
+                "cancellation queued the records page behind its glass");
+        require(currentMenu() == live && live->isDismissing() && live->presentationProgress() == 1,
+                "first frame of dismissal jumped away from the menu");
+        s.advance(hz / 10, interval);
+        require(std::abs(live->presentationProgress() - (1 - closing.value(1, .1))) < .002,
+                "records menu ran ahead of the UiUi closing spring");
+        s.advance(hz / 2, interval);
+        require(!currentMenu() && s.events.size() == 1 && s.events[0].key == "back",
+                "dismissal did not return to the button exactly once");
+    }
     s.tap("month", "0", true);
     s.tap("type", "2");
     s.tap("more");
@@ -1063,8 +1111,8 @@ void recordTools() {
                 menu->presentationProgress() < 1, "records did not grow out of a live UiUi glass menu");
     require(s.ledger.nodes().empty(), "moving menu exposed stale actions");
     s.validateComposition();
-    s.advance(18);
-    require(menu->isPresented() && s.events.empty(), "menu unready after 400ms or spurious action");
+    s.advance(30);
+    require(menu->isPresented() && s.events.empty(), "menu unready after 600ms or spurious action");
     for (const auto &r : commands.rows)
         if (!r.has("option"))
             require(s.node(r.key, "command").bounds.size.height >= 43.9, "command touch area too small");
@@ -1087,7 +1135,9 @@ void recordTools() {
     require(!s.ledger.activateCommand("hide"), "a hidden root command was activated");
     activate("old");
     require(s.events.empty() && menu->isDismissing(), "command fired before the glass returned");
-    s.advance(15);
+    s.advance(8);
+    require(currentMenu() && s.events.empty(), "a selection escaped through a moving menu");
+    s.advance(22);
     require(!currentMenu() && s.events.size() == 1 && s.events[0].key == "old",
             "records menu dispatched the wrong command");
     s.show(book);
@@ -1106,7 +1156,9 @@ void recordTools() {
     s.sample(PointerPhase::Ended, target, 0);
     require(s.events.size() == 2 && s.events[1].key == "search",
             "closing menu ate the next search tap");
-    s.advance(16);
+    s.advance(1);
+    require(currentMenu() && !s.ledger.hasPendingPage(), "search had to wait for the glass to land");
+    s.advance(30);
     require(!currentMenu() && s.events.size() == 2 && visibleGlass(s.window) == baseline,
             "late outside tap, shield or duplicate command after menu dismissal");
     s.events.clear();
@@ -1130,14 +1182,39 @@ void recordTools() {
     s.sample(PointerPhase::Began, more);
     s.sample(PointerPhase::Ended, more);
     require(s.events.size() == 2 && s.events.back().key == "more", "menu could not be reopened while closing");
-    s.show(commands);
+    const auto returning = currentMenu();
+    require(returning && returning->isDismissing(), "missing mid-dismissal state");
+    const auto progress = returning->presentationProgress();
+    s.ledger.update(commands);
+    s.advance(1);
+    require(currentMenu() == returning && !returning->isDismissing() && !returning->isPresented() &&
+                std::abs(returning->presentationProgress() - progress) < .12,
+            "reopening must retarget the live portal in one frame");
+    s.advance(36);
     require(currentMenu() && currentMenu()->isPresented() && s.events.size() == 2,
             "dismissal of the previous menu closed its replacement");
+    activate("group");
+    s.advance(30);
+    require(!currentMenu() && s.events.size() == 1 && s.events.front().key == "group",
+            "reopened menu swallowed a selection or fired it twice");
     s.show(book);
+    s.show(commands);
+    activate("back", 0);
+    s.ledger.update(book);
+    s.advance(4);
+    require(currentMenu() && !s.ledger.predictiveBack(GlassLedger::BackPhase::Commit),
+            "the departing toolbar claimed Back as a history menu");
+    s.ledger.update(quick());
+    s.advance(1);
+    require(!currentMenu() && !s.ledger.hasPendingPage(), "menu outlived its source tab");
+    s.show(book);
+    require(s.node("more").bounds == source && visibleGlass(s.window) == baseline,
+            "returning to records left a hidden button or duplicate glass");
     s.tap("more");
     commands.reduceMotion = true;
     s.ledger.update(commands);
     s.advance(3);
+    require(!retainedOutput(body), "reduced motion unnecessarily captured the records page");
     require(currentMenu() && currentMenu()->isPresented(), "reduced motion did not skip the menu morph");
     require(s.node("new", "command").bounds.size.height >= 43.9, "reduced motion hid the sort options");
     s.show(book);
@@ -1170,7 +1247,7 @@ void recordTools() {
                 "large-text sort option outside the safe area");
     }
     activate("old");
-    s.advance(15);
+    s.advance(30);
     require(!currentMenu() && s.events.size() == 1 && s.events[0].key == "old",
             "large-text sort action unreachable or unnecessarily delayed");
     s.show(book);

@@ -38,6 +38,12 @@
 
 **更多操作**　打开菜单后，点空白处收起，立刻点一次搜索。再试系统返回和在关闭中重新点「更多操作」。选择排序或筛选时，下面的流水不能收到这次触摸。在 `stage=begin` 日志中同时查找 `page=book`、`fromLayer=root` 和 `layer=overlay`，即可定位菜单的打开事件。收起时两个层级的值互换。按同一 `nav` 查找带有 `stage=frame` 和 `first=true` 的首帧。首帧的 `elapsedUs` 包含应用处理和提交，不能当作屏幕显示延迟。两次手势靠得很近时，旧版延迟派发的返回事件可能会取到下一次抬手的时间，不能只靠 `inputUs` 判断是否吞点。
 
+2.3.4 起，菜单、文字和材质都使用 UiUi 的帧时间。核对时分开看三件事。
+
+- **动作节奏**　[原生场景测试](../app/src/main/cpp/tests/LedgerSceneTests.cpp)用 60、90、120 Hz 的时间戳检查首帧，再比较 100 毫秒时的真实弹簧进度。在第一帧补时间或乘倍速会让控件提前跳出起点。
+- **取消后能否接着点**　空白处取消或系统返回后，检查下一次搜索的 `stage=touchUp`、`accepted=true` 和搜索面板。返回记录页的首个 `first=true` 可以早于玻璃收起。选择具体命令时仍须防止触摸穿透，确认只触发一次。
+- **画面是否流畅**　单独看开合期间的 `workUs`、`gapUs`、GPU 耗时和 SurfaceFlinger 显示间隔。刷新率可能随手势改变，按当时的 `budgetUs` 评估。录屏与计时分开采集。见[2.3.4 真机对照](移动端验证.md#android-234)。
+
 在隔离 Dev 上运行 `WindowFlowTest.cancellingRecordMenuAcceptsTheFirstNewTouch`。它按两种方式关闭菜单，150 毫秒后直接点搜索，期间不等待无障碍树刷新。用 `-e menuRounds 6` 交替跑六轮。`WindowFlowTest.segmentedTitlesSurviveVulkanWeightChanges` 检查转场中两侧的文字像素。更多背景见[本轮实测](移动端验证.md#android-231)。
 
 ### 面板里的下一层
