@@ -256,7 +256,7 @@ internal fun GlassPage.entryEditorScreen() {
     if (!locked) {
         segment(entryTypes.map { it.label }, entryTypes.indexOf(direction)) { index ->
             val next = entryTypes[index]
-            if (next != direction) {
+            if (next.name != f["type"]) {
                 val tags = b.tags(next)
                 val recent = b.recentEntry(next)
                 val account =

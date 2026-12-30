@@ -129,8 +129,8 @@ internal fun GlassPage.ledgerScreen() {
     if (b.entries.isNotEmpty() || filter.type.isNotEmpty()) {
         segment(recordTypes, recordTypes.indexOf(filter.type).coerceAtLeast(0)) { index ->
             val type = if (index == 0) "" else recordTypes[index]
-            if (type != filter.type) {
-                s.search = filter.copy(type = type)
+            if (type != s.search.type) {
+                s.search = s.search.copy(type = type)
                 state.clear()
             }
         }

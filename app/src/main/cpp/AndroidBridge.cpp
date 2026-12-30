@@ -126,7 +126,7 @@ struct Callbacks {
         pointer = env->GetMethodID(hostClass, "setDrawsPointer", "(Z)V");
         env->DeleteLocalRef(hostClass);
         auto ownerClass = env->GetObjectClass(bridge);
-        action = env->GetMethodID(ownerClass, "onEvent", "(Ljava/lang/String;Ljava/lang/String;FFFF)V");
+        action = env->GetMethodID(ownerClass, "onEvent", "(Ljava/lang/String;Ljava/lang/String;FFFFJ)V");
         path = env->GetMethodID(ownerClass, "glyph", "(Ljava/lang/String;)Ljava/lang/String;");
         failure = env->GetMethodID(ownerClass, "onSurfaceFailure", "()V");
         env->DeleteLocalRef(ownerClass);
@@ -149,7 +149,7 @@ struct Callbacks {
             auto value = javaString(env, node.value);
             const auto p = pixels(node.bounds, scale);
             env->CallVoidMethod(bridge, action, key, value, jfloat(p[0]), jfloat(p[1]), jfloat(p[2]),
-                                jfloat(p[3]));
+                                jfloat(p[3]), jlong(node.selectionId));
             env->DeleteLocalRef(key);
             env->DeleteLocalRef(value);
         }
@@ -306,7 +306,7 @@ JNIEXPORT void JNICALL BRIDGE(trim)(JNIEnv *env, jobject, jlong handle) {
 }
 
 JNIEXPORT void JNICALL BRIDGE(update)(JNIEnv *env, jobject, jlong handle, jobjectArray rows, jboolean dark,
-                                      jfloat font, jboolean reduce, jboolean contrast) {
+                                      jfloat font, jboolean reduce, jboolean contrast, jlong selectionThrough) {
     run(env, handle, [&](Session &s) {
         if (!rows)
             return;
@@ -333,6 +333,7 @@ JNIEXPORT void JNICALL BRIDGE(update)(JNIEnv *env, jobject, jlong handle, jobjec
                     page.highContrast = contrast;
                     page.scale = std::clamp(double(font), 0.85, 2.5);
                 }
+                page.selectionThrough = selectionThrough;
                 page.header = std::move(row);
             } else {
                 page.rows.emplace_back(std::move(row));

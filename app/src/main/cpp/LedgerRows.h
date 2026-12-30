@@ -11,6 +11,7 @@
 #include "UiUi/Views/VisualEffectView/VisualEffectView.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 
@@ -43,6 +44,7 @@ struct Style {
     Event send;
     double scale = 1;
     bool dark = false, contrast = false, reduced = false, quick = false, popup = false;
+    std::int64_t selectionThrough = 0;
 
     double type(double points) const { return std::round(points * scale * 2) / 2; }
 
@@ -570,17 +572,32 @@ inline void keypad(const ViewPtr &parent, const Style &s, const Row &r, double w
     }
 }
 
-// The final report segment opens an editor. The app commits that selection
-// only on Apply, so a cancelled edit must leave the prior period selected.
-// UiUi normally suppresses ValueChanged for a tap on the selected segment.
-class ReportRangeControl final : public SegmentedControl {
+// A tap changes UiUi's selection immediately. The model can arrive one or
+// more taps later. Replaying that older selection would make the next tap
+// look like a re-selection, which UiUi correctly does not deliver.
+class LedgerSegmentedControl final : public SegmentedControl {
   public:
-    explicit ReportRangeControl(bool animated) : animated_(animated) {}
+    LedgerSegmentedControl(bool reportRange, bool animated) : reportRange_(reportRange), animated_(animated) {}
+
+    std::int64_t recordSelection() {
+        static std::atomic<std::int64_t> next{0};
+        return lastSelection_ = next.fetch_add(1, std::memory_order_relaxed) + 1;
+    }
+
+    void syncSelection(int index, std::int64_t through, bool animated) {
+        if (lastSelection_ <= through && index >= 0 && index < numberOfSegments() &&
+            selectedSegmentIndex() != index)
+            setSelectedSegmentIndex(index, animated);
+    }
 
   protected:
     void endTracking(const std::shared_ptr<Touch> &touch, const uiui::Event &event) override {
         const auto prior = selectedSegmentIndex();
         SegmentedControl::endTracking(touch, event);
+        // The final report segment opens a date editor. Only Apply commits
+        // it, and a second tap on a previously applied range must reopen it.
+        if (!reportRange_)
+            return;
         const auto selected = selectedSegmentIndex();
         if (!selected || *selected + 1 != numberOfSegments())
             return;
@@ -591,7 +608,8 @@ class ReportRangeControl final : public SegmentedControl {
     }
 
   private:
-    bool animated_;
+    std::int64_t lastSelection_ = 0;
+    bool reportRange_, animated_;
 };
 
 inline void segment(const ViewPtr &parent, const Style &s, const Row &r, double w, double h,
@@ -599,8 +617,7 @@ inline void segment(const ViewPtr &parent, const Style &s, const Row &r, double 
     const int count = int(r.extras.size());
     if (count == 0)
         return;
-    auto control = r.has("reportRange") ? std::make_shared<ReportRangeControl>(!s.reduced)
-                                        : std::make_shared<SegmentedControl>();
+    auto control = std::make_shared<LedgerSegmentedControl>(r.has("reportRange"), !s.reduced);
     // UiUi captures the titles for its moving lens. Inheriting vibrancy from
     // the parent glass makes each title read from that very capture. Keep
     // the stock lens and typography, with ordinary light/dark label colors.
@@ -619,9 +636,9 @@ inline void segment(const ViewPtr &parent, const Style &s, const Row &r, double 
     control->setEnabled(!r.has("disabled"));
     control->addAction(
         [send = s.send, key = r.key](auto sender) {
-            auto segmented = std::static_pointer_cast<SegmentedControl>(sender);
+            auto segmented = std::static_pointer_cast<LedgerSegmentedControl>(sender);
             if (auto selected = segmented->selectedSegmentIndex())
-                send(Node{key, std::to_string(*selected), screenRect(sender)});
+                send(Node{key, std::to_string(*selected), screenRect(sender), segmented->recordSelection()});
         },
         ControlEvent::ValueChanged);
     parent->addSubview(control);

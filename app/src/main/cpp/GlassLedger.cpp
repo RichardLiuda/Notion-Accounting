@@ -163,13 +163,11 @@ struct Block {
                     // category row while Kotlin updates its default after a switch.
                     if (t->editable)
                         t->editable->setText(item.value);
-                } else if (auto segment = std::dynamic_pointer_cast<SegmentedControl>(t->anchor)) {
+                } else if (auto segment = std::dynamic_pointer_cast<LedgerSegmentedControl>(t->anchor)) {
                     for (size_t index = 0; index < item.extras.size(); ++index)
                         if (rows[i].extras[index] != item.extras[index])
                             segment->setTitle(item.extras[index], index);
-                    if (item.index() >= 0 && item.index() < segment->numberOfSegments() &&
-                        segment->selectedSegmentIndex() != item.index())
-                        segment->setSelectedSegmentIndex(item.index(), animated);
+                    segment->syncSelection(item.index(), style.selectionThrough, animated);
                 } else if (item.kind == "toggle") {
                     for (auto &child : t->anchor->subviews()) {
                         if (auto sw = std::dynamic_pointer_cast<Switch>(child);
@@ -430,7 +428,8 @@ class Body final : public View, public ScrollViewDelegate {
                   page.highContrast,
                   page.reduceMotion,
                   (atRoot || popup) && page.header.has("quick"),
-                  popup};
+                  popup,
+                  page.selectionThrough};
         // UiUi already leaves 10 points below the 44-point navigation platter.
         const double topPadding = popup ? 4 : style_.quick ? 23 : (usesSheet(page.header) ? 8 : 16);
         if (topPadding_ != topPadding) {

@@ -199,7 +199,11 @@ internal class GlassBridge(
     private var appliedBarLight: Boolean? = null
     private var sent: SceneFrame? = null
 
-    // Actions are rebound on each model update. Only the visible rows and appearance cross JNI.
+    // Read and written on the main thread. Capture this with the rows, never
+    // later on the render thread where newer gestures may already have run.
+    private var selectionThrough = 0L
+
+    // Actions are rebound on each model update.
     private class SceneFrame(
         val surfaceId: Long,
         val rows: Array<Array<String>>,
@@ -416,9 +420,10 @@ internal class GlassBridge(
                 val packet = if (sent == null) presenter.restoreFrames(rows) else rows
                 sent = next
                 val queued = System.nanoTime()
+                val through = selectionThrough
                 loop.submit {
                     val startedAt = System.nanoTime()
-                    update(it, packet, next.dark, fontScale, reduced, contrast)
+                    update(it, packet, next.dark, fontScale, reduced, contrast, through)
                     renderSurface = surfaceId
                     trace.applied(visit, queued, startedAt)
                 }
@@ -505,7 +510,15 @@ internal class GlassBridge(
         }
     }
 
-    fun onEvent(key: String, value: String, x: Float, y: Float, w: Float, h: Float) {
+    fun onEvent(
+        key: String,
+        value: String,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        selectionId: Long,
+    ) {
         if (key == "back" && (value == "predictive" || value == "predictiveMenu")) {
             main.post { if (!closed) back.finished(pop = value == "predictive") }
             return
@@ -513,6 +526,7 @@ internal class GlassBridge(
         val original = page ?: return
         val posted = System.nanoTime()
         main.post {
+            if (selectionId != 0L) selectionThrough = selectionId
             if (
                 !started ||
                     closed ||
@@ -784,6 +798,7 @@ internal class GlassBridge(
         fontScale: Float,
         reduce: Boolean,
         contrast: Boolean,
+        selectionThrough: Long,
     )
 
     private external fun nodes(handle: Long): Array<Array<String>>

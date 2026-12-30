@@ -671,6 +671,39 @@ class LedgerFlowTest {
     }
 
     @Test
+    fun segmentActionsBeforeTheNextFrameUseCurrentState() {
+        field("金额", "7.00")
+        tap("记一笔支出")
+        tab(2)
+        main {
+            // Use one set of callbacks for both events as happens when two
+            // releases reach the main thread before the next display frame.
+            val page = presenter.render()
+            val options = page.rows.single { it[0] == "segment" }
+            val select = page.events.getValue(options[1])
+            select(options.drop(9).indexOf("收入").toString())
+            assertEquals("收入", model.session.search.type)
+            select(options[3])
+            assertEquals("", model.session.search.type)
+        }
+        tab(0)
+        field("金额", "3.50")
+        tap("详细记账")
+        main {
+            val page = presenter.render()
+            val options = page.rows.single { it[0] == "segment" }
+            val select = page.events.getValue(options[1])
+            assertEquals("0", options[3])
+            select("1")
+            select("0")
+            val result = presenter.render()
+            assertEquals("0", result.rows.single { it[0] == "segment" }[3])
+            assertEquals("3.50", result.rows.single { it[2] == "金额" }[3])
+            assertEquals(1, model.session.current.entries.size)
+        }
+    }
+
+    @Test
     fun quickExpenseIncomeRefundAndReport() {
         assertTrue(has("记一笔支出"))
         field("金额", "13.333")

@@ -20,6 +20,14 @@
 
 自动回归可运行 [WindowFlowTest.rapidReportRangesKeepRenderingAndAcceptTheNextTap](../app/src/androidTest/java/com/RichardLiu/notionaccounting/WindowFlowTest.kt)。仅在支持 UiUi 的专用设备上用 `-e rangeRounds 10` 连续切换 80 次。另用 [rapidSections](../app/src/main/cpp/tests/ReleaseChecks.h) 检查连续触摸之间只推进 1 到 4 帧、途中刷新数据以及恢复缓存页面时的位置。参见[2.3.2 验证记录](移动端验证.md#android-232)。
 
+### 画面仍在更新，最后一次选择没有生效
+
+在「统计」先选支出，紧接着连点「收入 → 支出 → 收入」。等报表稳定，检查镜片、选中状态和图表内容是否都指向收入。把同样的往返动作换成「周 → 日 → 周」。尽量让两次触摸落在同一帧内。
+
+开启逐帧日志后，在同一进程和同一段时间内对照 `stage=touchUp`、`stage=pointer phase=2` 和 `stage=input`。对于位置明确、每次都切换到另一项的这组动作，每次抬手应该对应一次被接受的操作。手指在原选项上重按、拖动取消和打开自选期间需要分开看。主线程可能把两次状态变化合并到一帧，不能把 `stage=model` 的行数当作点击次数。
+
+2.3.3 中，[UiUi 分段控件](../app/src/main/cpp/LedgerRows.h)在选项改变时记录顺序号。[主线程](../app/src/main/java/com/RichardLiu/notionaccounting/GlassBridge.kt)将已处理的序号和本帧数据一起交给渲染线程。某个控件有更新的操作时，旧帧不能改回它的选中项。已处理完这些操作后，程序仍能主动切换选项。用 [delayedSegmentSelection](../app/src/main/cpp/tests/ReleaseChecks.h) 重现同一组手势，另用 [LedgerFlowTest](../app/src/androidTest/java/com/RichardLiu/notionaccounting/LedgerFlowTest.kt) 验证同帧切换记录筛选和编辑交易类型。[实测结果](移动端验证.md#android-233)。
+
 ## 在 Android Studio 调试 2.3.1
 
 ### 分段文字、松手回弹和记录菜单

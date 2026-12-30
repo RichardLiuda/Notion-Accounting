@@ -128,11 +128,56 @@ void releaseDuringRebind() {
             "reused switch fired a stale or duplicate value");
 }
 
+// A slow draw can leave two taps ahead of the next model. Deliver the first
+// result after tap two, then tap the first position again before applying the
+// second result. The last intent must reach the model, exactly once.
+void delayedSegmentSelection(Scene &s, Page report, size_t row) {
+    report.selectionThrough = 0;
+    s.show(report);
+    auto &item = report.rows.at(row);
+    const auto first = s.node(item.key, "1").bounds;
+    const auto second = s.node(item.key, "0").bounds;
+    auto tap = [&](const ipr::Rect &b, int index) {
+        const ipr::Point center{b.origin.x + b.size.width / 2, b.origin.y + b.size.height / 2};
+        s.events.clear();
+        s.sample(PointerPhase::Began, center, 0);
+        s.sample(PointerPhase::Ended, center, 0);
+        if (index < 0) {
+            require(s.events.empty(), "stable segment re-selection emitted a duplicate");
+            return;
+        }
+        require(s.events.size() == 1 && s.events[0].key == item.key &&
+                    s.events[0].value == std::to_string(index) &&
+                    s.events[0].selectionId > report.selectionThrough,
+                "a delayed model swallowed or duplicated the next segment change");
+        report.selectionThrough = s.events[0].selectionId;
+        item.value = s.events[0].value;
+    };
+    tap(first, 1);
+    s.ledger.update(report);
+    tap(second, 0);
+    s.advance(1);
+    s.ledger.update(report);
+    tap(first, 1);
+    s.advance(1);
+    s.ledger.update(report);
+    s.advance(36);
+    tap(first, -1);
+    // A real programmatic change after the acknowledgement still applies.
+    item.value = "0";
+    s.show(report);
+    tap(first, 1);
+    s.show(report);
+}
+
 // The date selector stays put while every section beneath it slides, including
 // the *other* segmented control. Re-enter layout before that slide completes.
 void rapidSections(Scene &s, Page report, Page book) {
     report.header.extras = book.header.extras = {"0", "0", "", "1/false"};
+    report.rows[1].flags = "tap,reportRange";
     report.rows.push_back({"section", "rank", "分类排行"});
+    delayedSegmentSelection(s, report, 1);
+    delayedSegmentSelection(s, report, 4);
     s.show(report);
     // The leftmost hit rect clips against the viewport on a negative slide.
     // Track the centre divider using the second segment's leading edge.

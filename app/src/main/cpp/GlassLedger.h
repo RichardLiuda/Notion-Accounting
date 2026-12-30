@@ -2,7 +2,9 @@
 
 #include "UiUi/Controllers/ViewController.h"
 #include "UiUi/Images/Image.h"
+#include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -26,6 +28,9 @@ struct Page {
     bool dark = false;
     bool reduceMotion = false;
     bool highContrast = false;
+    // A synchronous client is already up to date. Android supplies the last
+    // native selection processed by its main thread when it built this page.
+    std::int64_t selectionThrough = std::numeric_limits<std::int64_t>::max();
 
     bool operator==(const Page &) const = default;
 };
@@ -33,6 +38,7 @@ struct Page {
 struct Node {
     std::string key, value;
     ipr::Rect bounds;
+    std::int64_t selectionId = 0;
 };
 
 using Event = std::function<void(const Node &)>;

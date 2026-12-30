@@ -8,9 +8,9 @@
 
 截图取自模拟器，使用虚构账目。iPhone 和 Android 手机按竖屏设计。桌面端暂缓。
 
-### Android 2.3.2 统计页连续切换
+### Android 2.3.3 统计页连续切换
 
-在「统计」里连续点日、周、月、年，报表会跟随最后一次选择。切换期间也可以直接点「记录」，再回到「统计」查看刚才的周期。修复了上一段动画尚未结束时，报表重新布局导致的画面冻结。[实机验证与复测步骤](docs/移动端验证.md#android-232)。
+在「统计」里连续点日、周、月、年，或者快速来回切换支出和收入，报表会跟随最后一次选择。切换期间也可以直接点「记录」，再回到「统计」查看刚才的周期。2.3.2 修复了转场期间重新布局导致的画面冻结，2.3.3 解决了旧报表晚到时可能漏掉最后一次点击的问题。[实机验证与复测步骤](docs/移动端验证.md#android-233)。
 
 ### 2.3.1 玻璃交互和旧账删除
 
@@ -129,7 +129,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 | 用途 | 构建方法 | 安装效果 |
 | --- | --- | --- |
-| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.3.2-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.3.3-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
 | 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion Accounting Preview」，数据独立 |
 | 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
 
