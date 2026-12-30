@@ -1,6 +1,6 @@
 # 用 Android Studio 排查 UiUi 切页卡顿
 
-Android 2.2.4 起可以用 `tag:NAGlass` 查看切页日志。排查 2.3.6 时，建议先用 [Dev 包](../README.md#android-build)的示例账本复现。下文标注了旧版本的问题特征和修复版本，[验证记录](移动端验证.md)列出了各次测量的设备与范围。应用只写入 Android Logcat，不生成或上传日志文件。
+Android 2.2.4 起可以用 `tag:NAGlass` 查看切页日志。排查 2.3.6 时，建议先用 [Dev 包](构建指南.md#android-build)的示例账本复现。下文标注了旧版本的问题特征和修复版本，[验证记录](移动端验证.md)列出了各次测量的设备与范围。应用只写入 Android Logcat，不生成或上传日志文件。
 
 <a id="rapid-report"></a>
 

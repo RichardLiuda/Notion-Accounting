@@ -2,13 +2,15 @@
 
 这里按源码版本记录 Android 和 iPhone 的主要变化。可下载的安装包以 [GitHub Releases](https://github.com/RichardLiuda/Notion-Accounting/releases) 为准。
 
-[使用与构建](README.md) · [Notion 接入](docs/Notion-接入与迁移.md) · [测试结果](docs/移动端验证.md)
+[使用指南](docs/使用指南.md) · [构建指南](docs/构建指南.md) · [Notion 接入](docs/Notion-接入与迁移.md) · [测试结果](docs/移动端验证.md)
 
 ## 2.3
 
 <a id="android-236"></a>
 
 ### Android 2.3.6 · 收入库里的支出
+
+[下载正式 APK](https://github.com/RichardLiuda/Notion-Accounting/releases/download/v2.3.6/Notion-Accounting-2.3.6.apk) · [版本说明与校验文件](https://github.com/RichardLiuda/Notion-Accounting/releases/tag/v2.3.6)
 
 收入明细库中，正数计入收入，负数按绝对金额计入支出。零金额、缺日期和小数精度超限的流水仍需单独核对。「旧账核对」会分开列出两边的笔数与金额。新记的支出仍进支出库，编辑从收入库读入的支出时，金额以负数写回原页。
 

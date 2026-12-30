@@ -102,11 +102,19 @@ iOS 使用 Keychain，Android 使用 Keystore 保护本机加密令牌的密钥�
 
 ## 3. 旧版 Android 账本
 
+### 安装正式版
+
+从 GitHub 安装过 v1.0 的用户可[直接下载 2.3.6 正式 APK](https://github.com/RichardLiuda/Notion-Accounting/releases/download/v2.3.6/Notion-Accounting-2.3.6.apk)，看到系统提示「更新」再确认。安装后可直接[检查旧连接](#old-link)。更新不需要提供原签名文件。若之前已导入收入库，请查看[负数收入核对](#income-debits)。
+
 ### 安装时提示更新不兼容
 
 请保留原应用，不要卸载或清除数据。[Android 覆盖更新规则](https://developer.android.com/google/play/app-updates)要求更新包的应用 ID 一致、版本号符合要求、签名证书匹配或有合法的签名轮换记录。两台电脑生成的调试证书即使名称相同，签名也可能不同。
 
 [GitHub v1.0](https://github.com/RichardLiuda/Notion-Accounting/releases/tag/v1.0) 的应用 ID 是 `com.RichardLiu.notionaccounting`，versionCode 为 1。公开发行包的签名证书 SHA-256 是 `7aa0096bd21e98bd9a3c6a125c0c1b59167e419c014d6c7de8b41eb122841842`。APK 包含可供比对的公开证书。生成匹配签名需另外保留原始密钥文件。
+
+### 自行编译过旧版的开发者
+
+以下步骤适用于持有 GitHub v1.0 原始签名的维护者。若你使用自己的签名编译过同包名应用，请使用当时的密钥签署新版 Release。仓库中的覆盖脚本会拒绝与公开版本不匹配的密钥。
 
 1. 在当年编译 v1.0 的 Windows 账户下按 Win + R，输入 `%USERPROFILE%\.android`，查找 `debug.keystore`。macOS 默认位置为 `~/.android/debug.keystore`。如果设置过自定义目录，在原构建环境查看 [Android Studio 的 signingReport](https://developer.android.com/studio/publish/app-signing) 中的 `Store` 路径。
 2. 将原文件单独保存到本机可信目录，例如 `~/.android/notion-accounting-v1/debug.keystore`，保留原始备份。不要替换本机现有的默认密钥。项目源码和编译生成的 APK 一般不包含签名私钥。
@@ -114,6 +122,8 @@ iOS 使用 Keychain，Android 使用 Keystore 保护本机加密令牌的密钥�
 4. 用生成的 `build/delivery/Notion-Accounting-2.3.6-upgrade.apk` 直接安装，看到系统提示「更新」再确认。安装后可按下一节检查旧连接。应用保留旧安装的私有目录，Notion 里的历史交易仍需只读接入和核对。原机若只使用内置配置，可从旧工程 ZIP 或 1.0 APK 读取，也可手动重填。
 
 若手机上的旧应用并非 GitHub 发布版，可能需要该安装渠道自己的原签名。缺少匹配密钥时，使用独立包名的并行体验版即可保留旧版。两者无法直接相互读取本地设置。
+
+<a id="old-link"></a>
 
 ### 升级后找不到连接
 
@@ -238,4 +248,4 @@ iOS 使用 Keychain，Android 使用 Keystore 保护本机加密令牌的密钥�
 
 实现使用 [Notion 2026-12-01](https://developers.notion.com/guides/get-started/upgrade-guide-2026-12-01)，查询显式选择所需属性。[创建数据库](https://developers.notion.com/reference/create-a-database)和[创建视图](https://developers.notion.com/reference/create-view)分开执行。读取遵循[数据源查询](https://developers.notion.com/reference/query-a-data-source)与[大数据源分段查询](https://developers.notion.com/guides/data-apis/query-large-data-sources)的要求，遇到限流按[请求限制](https://developers.notion.com/reference/request-limits)处理。
 
-[返回使用说明](../README.md)
+[返回使用说明](使用指南.md)
