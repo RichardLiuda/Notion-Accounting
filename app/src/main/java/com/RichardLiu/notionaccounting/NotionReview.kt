@@ -40,10 +40,11 @@ internal fun GlassPage.reviewScreen() {
                 form.accounts.choices(),
                 form::selectAccount,
             )
-            if (form.syncingSource) line("收支方向", form.direction?.label.orEmpty())
+            if (form.fixedDirection)
+                line(form.directionTitle, form.postingDirection?.label.orEmpty())
             else
                 picker(
-                    "收支方向",
+                    form.directionTitle,
                     form.direction?.label.orEmpty(),
                     listOf("支出", "收入").options(),
                     form::selectDirection,
@@ -60,8 +61,8 @@ internal fun GlassPage.reviewScreen() {
             }
         }
         if (!issues) {
-            line("本次入账合计", form.totalText)
-            hint("按金额绝对值计入${form.account.label}，请核对收支方向和币种。")
+            group { form.summary.forEach { (label, amount) -> line(label, amount) } }
+            hint(form.summaryHint)
         }
         if (form.visible.isEmpty()) hint("当前筛选范围内没有记录")
         paged(form.visible, "review:${source.source}:${form.month}:${form.tag}:$issues") { slice ->
@@ -82,7 +83,8 @@ internal fun GlassPage.reviewScreen() {
                 input("核实金额", form.amount, form.priceHint, "decimal") { form.amount = it }
             dateLine("发生日期", form.displayedDate) { form.date = it }
             line("账户与币种", form.account.label)
-            if (form.syncingSource) line("收支方向", form.direction?.label.orEmpty())
+            if (form.fixedDirection)
+                line(form.directionTitle, form.postingDirection?.label.orEmpty())
             else
                 picker(
                     "收支方向",

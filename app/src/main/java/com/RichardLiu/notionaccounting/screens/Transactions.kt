@@ -1,6 +1,7 @@
 package com.RichardLiu.notionaccounting
 
 import accounting.model.*
+import accounting.sync.isIncomeCorrection
 import accounting.ui.canOfferConnection
 import accounting.ui.categorySymbol
 import accounting.ui.choices
@@ -364,6 +365,11 @@ internal fun GlassPage.entryScreen(id: String) {
     val doc = b.documents[id] ?: return unavailable()
     val entry = (doc.effective ?: doc.current.item) as? Entry ?: return unavailable()
     val from = b.accounts.find { it.id == entry.account } ?: return unavailable()
+    if (doc.isIncomeCorrection()) {
+        hint("原收入页的金额为负，确认前仍按收入统计。", "orange")
+        action("核对负数收入") { s.host.open("sync", "Notion 同步", false) }
+        return
+    }
     if (doc.needsOriginalChoice()) {
         hint("本机和 Notion 对这笔流水有不同修改，选择前不会覆盖。", "orange")
         action("核对版本") { s.host.open("originalConflict/$id", "选择流水版本", true) }

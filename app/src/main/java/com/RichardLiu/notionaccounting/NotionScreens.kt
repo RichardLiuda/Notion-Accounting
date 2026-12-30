@@ -50,6 +50,23 @@ private fun GlassPage.syncScreen() {
         }
     }
     progress()
+    if (s.incomeCorrections.isNotEmpty()) {
+        section("负数收入待核对")
+        group {
+            for (plan in s.incomeCorrections) {
+                line(
+                    "改为支出 · ${plan.count} 笔",
+                    plan.amountText(s.mask),
+                    enabled = !s.saving && !s.busy,
+                    tone = "orange",
+                ) {
+                    confirm("将负数收入改为支出？", plan.confirmation(s.mask), "确认改为支出", false) {
+                        s.correctIncome(plan)
+                    }
+                }
+            }
+        }
+    }
     if (s.originalMode && history != null) {
         originalStatus(history)
     } else {

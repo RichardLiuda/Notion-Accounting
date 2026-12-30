@@ -219,18 +219,18 @@ internal fun OriginalConflictSheet(id: String) {
         fun submit(local: Boolean) = s.save(success = "已保留所选版本") { it.chooseOriginal(doc, local) }
         val local = doc.originalValue()
         Panel {
-            Line("本机版本", detail = local.description(s.mask))
+            Line(doc.choiceLabel(true), detail = local.description(s.mask))
             Rule()
-            Line("Notion 版本", detail = other.description(s.mask))
+            Line(doc.choiceLabel(false), detail = other.description(s.mask))
         }
         Hint(s.originalChoiceHint(doc))
-        Action("保留本机版本", enabled = !s.saving && !s.busy) {
+        Action(doc.localChoiceTitle(), enabled = !s.saving && !s.busy) {
             if (local.removed) deleting = true else submit(true)
         }
         Gap()
         if (!other.removed && !other.valid) Hint("原页字段无效，可在 Notion 修正后重新同步。", palette.orange)
         Action(
-            "使用 Notion 版本",
+            doc.remoteChoiceTitle(),
             secondary = true,
             enabled = !s.saving && !s.busy && (other.valid || other.removed),
         ) {

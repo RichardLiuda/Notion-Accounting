@@ -8,6 +8,12 @@
 
 截图取自模拟器，使用虚构账目。iPhone 和 Android 手机按竖屏设计。桌面端暂缓。
 
+### Android 2.3.6 收入库里的支出
+
+收入明细库中，正数计入收入，负数按绝对金额计入支出。「旧账核对」会分开列出两边的笔数与金额。新记的支出仍进支出库，编辑从收入库读入的支出时，金额以负数写回原页。
+
+升级后打开「设置 → Notion 同步」。如果出现「负数收入待核对」，先看笔数和金额，再点「改为支出」并确认。原页、账户和本机备注都保留。已启用原库双向同步时，请等首次同步完成再核对。[核对方法与冲突处理](docs/Notion-接入与迁移.md#income-debits) · [验证记录](docs/移动端验证.md#android-236)
+
 ### Android 2.3.5 记录、统计与设置
 
 - **快速记账**　添加页保留原有布局。首次打开本地账本时，输入区和底部按钮会先留出位置。同步期间仍可查看已有流水。
@@ -140,7 +146,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 | 用途 | 构建方法 | 安装效果 |
 | --- | --- | --- |
-| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.3.5-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.3.6-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
 | 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion Accounting Preview」，数据独立 |
 | 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
 

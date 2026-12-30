@@ -53,7 +53,12 @@ internal data class OriginalTable(
             "原库的 NA 流水ID 列已有其他用途，请先核对字段"
         }
         val raw = legacyPage(page, source, details).copy(page = id, id = "legacy:$id")
-        return OriginalRemote(raw, key, page.str("in_trash") == "true")
+        return OriginalRemote(
+            raw,
+            requireNotNull(info.suggested),
+            key,
+            page.str("in_trash") == "true",
+        )
     }
 
     /**
@@ -79,7 +84,12 @@ internal data class OriginalTable(
                     } else put("Reminder", obj("title" to rich(desired.note)))
                 }
                 if (desired.amount != before?.amount) {
-                    val decimal = Money.text(requireNotNull(desired.minor), "CNY", false)
+                    require(!desired.negative || info.suggested == Direction.INCOME) {
+                        "请核对原页所属的明细库"
+                    }
+                    val magnitude = requireNotNull(desired.minor)
+                    val decimal =
+                        Money.text(if (desired.negative) -magnitude else magnitude, "CNY", false)
                     put("Amount", obj("number" to format.parseToJsonElement(decimal)))
                 }
                 if (desired.date != before?.date)

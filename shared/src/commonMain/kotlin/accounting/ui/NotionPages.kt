@@ -28,11 +28,27 @@ fun SyncPage() {
                 Instant.fromEpochMilliseconds(it).toLocalDateTime(TimeZone.of(b.settings.zone))
             }
     var confirm by remember { mutableStateOf("") }
+    var correction by remember { mutableStateOf<IncomeCorrection?>(null) }
     val doubtful = b.documents.values.filter { it.uncertainCreate }
     ScreenList {
         item {
             if (s.busy) Hint(s.progress, if (android) palette.secondary else palette.blue)
             if (s.lastError.isNotBlank()) Hint(s.lastError, palette.red)
+            if (s.incomeCorrections.isNotEmpty()) {
+                Section("负数收入待核对")
+                Panel {
+                    s.incomeCorrections.forEachIndexed { index, plan ->
+                        if (index > 0) Rule()
+                        Line(
+                            "改为支出 · ${plan.count} 笔",
+                            plan.amountText(s.mask),
+                            valueColor = palette.orange,
+                            onTap = if (s.saving || s.busy) null else ({ correction = plan }),
+                        )
+                    }
+                }
+                Gap()
+            }
             val history = s.legacyLink
             if (s.originalMode && history != null) {
                 OriginalStatus(history)
@@ -168,6 +184,12 @@ fun SyncPage() {
                 }
             }
             Gap()
+        }
+    }
+    correction?.let { plan ->
+        Confirm("将负数收入改为支出？", plan.confirmation(s.mask), "确认改为支出", false, { correction = null }) {
+            correction = null
+            s.correctIncome(plan)
         }
     }
     if (confirm != "") {
@@ -561,12 +583,12 @@ fun LegacyReview() {
     var deletion by remember { mutableStateOf<LegacyTrash?>(null) }
     @Composable
     fun directionPicker() {
-        if (form.syncingSource) {
-            Line("收支方向", form.direction?.label.orEmpty())
+        if (form.fixedDirection) {
+            Line(form.directionTitle, form.postingDirection?.label.orEmpty())
             return
         }
         Picker(
-            "收支方向",
+            form.directionTitle,
             form.direction?.label.orEmpty(),
             listOf("支出", "收入").options(),
             onPick = form::selectDirection,
@@ -684,8 +706,13 @@ fun LegacyReview() {
                 else Hint("本次跳过 ${form.reasonSummary}。", palette.orange)
             }
             if (!issues) {
-                Panel { Line("本次入账合计", form.totalText) }
-                Hint("按金额绝对值计入${form.account.label}，请核对收支方向和币种。")
+                Panel {
+                    form.summary.forEachIndexed { index, (title, amount) ->
+                        if (index > 0) Rule()
+                        Line(title, amount)
+                    }
+                }
+                Hint(form.summaryHint)
                 Gap()
             }
             val rows = form.visible

@@ -31,8 +31,8 @@ android {
         minSdk = 26
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 20
-        versionName = "2.3.5"
+        versionCode = 21
+        versionName = "2.3.6"
         ndk {
             abiFilters += providers.gradleProperty("ledgerAbis")
                 .getOrElse("arm64-v8a,armeabi-v7a,x86_64,x86")

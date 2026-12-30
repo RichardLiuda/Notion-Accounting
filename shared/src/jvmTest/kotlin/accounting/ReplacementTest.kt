@@ -793,6 +793,61 @@ class ReplacementTest {
     }
 
     @Test
+    fun signedReviewAndStoredCorrectionsUseTheSameAmountsAndMaskBothPreviews() =
+        exercise { _, s, _ ->
+            val link = LegacyLink("income", emptyMap(), suggested = Direction.INCOME)
+            val credit =
+                Legacy("pay", "工资", "200", "工资", today(), source = link.source, edited = "v1")
+            val debit =
+                Legacy("fee", "费用", "-3.45", "其他", today(), source = link.source, edited = "v1")
+            val old = Legacy("old", "年费", "-12", "其他", today(), source = link.source, edited = "v1")
+            s.includeLegacy(LegacyPreview(link, listOf(credit, debit, old), emptyMap()), "fixture")
+            val account = s.current.accounts.single()
+            s.apply {
+                it.edit(
+                    Entry(
+                        "import:old",
+                        Direction.INCOME,
+                        today(),
+                        account.id,
+                        1200,
+                        "其他",
+                        "保留",
+                        legacyPage = old.page,
+                        legacyRevision = old.edited,
+                    )
+                )
+            }
+            val form = LegacyReviewForm(s)
+            assertEquals("导入 2 笔收支", form.button)
+            assertEquals(listOf("收入 · 1 笔" to "200.00 CNY", "支出 · 1 笔" to "3.45 CNY"), form.summary)
+            val correction = s.incomeCorrections.single()
+            assertEquals(1, s.syncIssues)
+            s.toggleMask()
+            assertTrue(form.summary.all { it.second == "••••" })
+            assertEquals("••••", form.price(debit))
+            assertFalse(correction.confirmation(s.mask).contains("12"))
+            form.select(debit)
+            assertEquals(Direction.EXPENSE, form.postingDirection)
+            assertEquals("确认这笔支出", form.button)
+            assertEquals("支出", form.selection?.label)
+            form.select(null)
+            s.toggleMask()
+            assertEquals("12.00 CNY", correction.amountText(s.mask))
+            s.correctIncome(correction)
+            withTimeout(5000) { while (s.saving) delay(10) }
+            assertEquals(-1200L, s.current.balance(account.id))
+            assertEquals(0, s.syncIssues)
+            s.apply(assertNotNull(form.selection)::apply)
+            val restored = s.store.load()
+            assertEquals(s.current.documents, restored.documents)
+            assertEquals(18455L, restored.balance(account.id))
+            assertEquals("保留", (restored.documents["import:old"]?.effective as Entry).note)
+            assertTrue(restored.incomeCorrections(link).isEmpty())
+            assertTrue(restored.legacy.isEmpty())
+        }
+
+    @Test
     fun oldEditsAndMissingPagesNeverChangeAlreadyReviewedEntries() = exercise { _, s, _ ->
         val link = LegacyLink("source", emptyMap())
         val first =

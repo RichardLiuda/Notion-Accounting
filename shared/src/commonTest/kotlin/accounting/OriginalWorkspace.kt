@@ -50,7 +50,9 @@ internal class OriginalWorkspace(var book: Book = Book.new()) : SyncStorage {
     var beforeRead: ((String) -> Unit)? = null
     var beforeQuery: (() -> Unit)? = null
     var active: LegacyLink? = null
-    var overlap = false
+    val incrementalQueries = mutableSetOf<String>()
+    val overlap
+        get() = incrementalQueries.isNotEmpty()
 
     override suspend fun apply(change: (Book) -> Book): Book = change(book).also { book = it }
 
@@ -187,7 +189,7 @@ internal class OriginalWorkspace(var book: Book = Book.new()) : SyncStorage {
         val field = filter.str("property")
         val key = filter.child("rich_text").str("equals")
         val label = filter.child("title").str("equals")
-        if (filter.str("timestamp") == "last_edited_time") overlap = true
+        if (filter.str("timestamp") == "last_edited_time") incrementalQueries += source
         val visible =
             rows.values.filter { row ->
                 val value = row.child("properties").child(field.orEmpty())

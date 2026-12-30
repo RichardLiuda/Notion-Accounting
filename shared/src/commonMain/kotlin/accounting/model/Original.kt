@@ -12,8 +12,15 @@ data class OriginalValue(
     val note: String,
     val removed: Boolean = false,
 ) {
+    // Only income sources use the sign to distinguish two kinds of entries. The
+    // ledger itself always holds a strictly positive magnitude in minor units.
+    val negative
+        get() = amount.startsWith('-')
+
     val minor
-        get() = Money.parse(amount, "CNY")?.takeIf { it > 0 }
+        get() = Money.parse(amount.removePrefix("-"), "CNY")?.takeIf { it > 0 }
+
+    internal fun unsigned() = if (negative) copy(amount = amount.removePrefix("-")) else this
 
     val valid
         get() =
@@ -39,27 +46,34 @@ data class OriginalState(
     val sent: OriginalValue? = null,
     val linksDue: Boolean = false,
     val summaryPending: String? = null,
+    // Earlier snapshots stripped the sign. The source is known only after a verified read.
+    val sourceDirection: Direction? = null,
 ) {
     val uncertain
         get() = page == null && sent != null
 }
 
-fun Document.originalValue(): OriginalValue {
+fun Document.originalValue(sourceDirection: Direction? = original?.sourceDirection): OriginalValue {
     val row = current.item as Entry
+    val debit = sourceDirection == Direction.INCOME && row.direction == Direction.EXPENSE
     return OriginalValue(
         row.date,
-        Money.text(row.minor, "CNY", false),
+        Money.text(if (debit) -row.minor else row.minor, "CNY", false),
         row.category,
         row.note,
         current.removed,
     )
 }
 
-internal fun Legacy.originalValue(removed: Boolean = false): OriginalValue {
+internal fun Legacy.originalValue(
+    sourceDirection: Direction,
+    removed: Boolean = false,
+): OriginalValue {
     val unsigned = amount.removePrefix("-")
+    val magnitude = Money.parse(unsigned, "CNY")?.let { Money.text(it, "CNY", false) } ?: unsigned
     return OriginalValue(
         day,
-        Money.parse(unsigned, "CNY")?.let { Money.text(it, "CNY", false) } ?: unsigned,
+        if (sourceDirection == Direction.INCOME && negative) "-$magnitude" else magnitude,
         tag.ifBlank { "其他" },
         description.ifBlank { title },
         removed,

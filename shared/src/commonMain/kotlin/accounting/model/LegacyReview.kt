@@ -6,6 +6,21 @@ import kotlinx.datetime.LocalDate
 val Legacy.caption: String
     get() = description.ifBlank { title }.ifBlank { tag }.ifBlank { "其他" }
 
+// The database determines the default direction, but some income pages are debits.
+// Keep the original sign even when the user supplies a corrected magnitude or date.
+internal val Legacy.negative: Boolean
+    get() = amount.startsWith('-') && amount.any { it in '1'..'9' }
+
+internal fun Legacy.postingDirection(source: Direction): Direction =
+    if (source == Direction.INCOME && negative) Direction.EXPENSE else source
+
+internal fun Direction.importLabel(count: Int, negatives: Int): String =
+    when {
+        this != Direction.INCOME || negatives == 0 -> label
+        negatives == count -> Direction.EXPENSE.label
+        else -> "收支"
+    }
+
 fun Legacy.amountProblem(currency: String): String? {
     val raw = amount.removePrefix("-")
     val value = Money.parse(raw, currency)
@@ -38,12 +53,16 @@ class LegacyReviewBatch(rows: List<Legacy>, val currency: String) {
     val ready: List<Legacy>
     val issues: List<Legacy>
     val total: Long?
+    val negativeCount: Int
+    val negativeTotal: Long?
 
     init {
         val (valid, invalid) = rows.partition { it.problems(currency).isEmpty() }
         ready = valid
         issues = invalid
+        negativeCount = valid.count { it.negative }
         var sum = 0L
+        var debits = 0L
         var overflow = false
         for (row in valid) {
             val minor = requireNotNull(Money.parse(row.amount.removePrefix("-"), currency))
@@ -52,8 +71,10 @@ class LegacyReviewBatch(rows: List<Legacy>, val currency: String) {
                 break
             }
             sum += minor
+            if (row.negative) debits += minor
         }
         total = if (overflow) null else sum
+        negativeTotal = if (overflow) null else debits
     }
 }
 
@@ -72,6 +93,7 @@ class LegacyImport(
         id to book.documents[id]?.current
     }
     val replacements = previous.values.count { it != null }
+    val label = direction.importLabel(rows.size, rows.count { it.negative })
 
     fun apply(current: Book): Book {
         require(

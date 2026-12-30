@@ -38,6 +38,17 @@ class LegacyReviewForm(private val session: LedgerSession) {
             if (syncingSource) source?.suggested
             else singleDirection?.takeIf { single != null } ?: customDirection ?: source?.suggested
 
+    val postingDirection
+        get() = direction?.let { single?.postingDirection(it) ?: it }
+
+    val fixedDirection
+        get() = syncingSource || single?.negative == true && direction != null
+
+    val directionTitle
+        get() =
+            if (single == null && direction == Direction.INCOME && batch.negativeCount > 0) "明细库方向"
+            else "收支方向"
+
     var tag by mutableStateOf("")
         private set
 
@@ -101,6 +112,8 @@ class LegacyReviewForm(private val session: LedgerSession) {
             when {
                 correctingAmount && amount.isNotBlank() && (editedMinor ?: 0L) <= 0L ->
                     "请输入大于零的金额，$priceHint"
+                single?.negative == true && direction == Direction.INCOME ->
+                    if (syncingSource) "这笔负数记为支出，仍在原收入页保留负号。" else "这笔负数记为支出，原收入页保持不变。"
                 syncingSource -> "确认后将按人民币已入账收支更新原页。未确认的异常记录不受影响。"
                 correctingAmount -> "请按实际金额填写。核实结果只记入新账本。"
                 else -> "按原金额的绝对值记入新账本，旧库保持原样。"
@@ -113,6 +126,7 @@ class LegacyReviewForm(private val session: LedgerSession) {
 
     fun subtitle(row: Legacy): String =
         listOfNotNull(
+                if (direction == Direction.INCOME && row.negative) "支出" else null,
                 row.day?.toString(),
                 row.tag.takeIf { it.isNotBlank() && it != row.caption },
                 row.problems(account.currency).ifBlank { null },
@@ -191,6 +205,28 @@ class LegacyReviewForm(private val session: LedgerSession) {
                 else -> "请缩小核对范围"
             }
 
+    private fun display(value: Long): String =
+        if (session.mask) "••••" else "${Money.text(value, account.currency)} ${account.currency}"
+
+    val summary: List<Pair<String, String>>
+        get() {
+            val ready = batch.ready.size
+            val expenses = batch.negativeCount
+            val debits = batch.negativeTotal
+            val all = batch.total
+            if (direction != Direction.INCOME || expenses == 0 || debits == null || all == null)
+                return listOf("本次入账合计" to totalText)
+            return buildList {
+                if (ready > expenses) add("收入 · ${ready - expenses} 笔" to display(all - debits))
+                add("支出 · $expenses 笔" to display(debits))
+            }
+        }
+
+    val summaryHint: String
+        get() =
+            if (direction == Direction.INCOME && batch.negativeCount > 0) "收入库中的负数按支出入账。"
+            else "请核对收支方向和账户币种。"
+
     val selection by derivedStateOf {
         val currency = account.currency
         val dir = direction ?: return@derivedStateOf null
@@ -244,8 +280,9 @@ class LegacyReviewForm(private val session: LedgerSession) {
                 session.busy && session.saving -> "正在处理…"
                 session.saving -> "正在入账…"
                 direction == null -> "请选择收支方向"
-                single != null -> "确认这笔${direction?.label}"
-                else -> "导入 ${batch.ready.size} 笔${direction?.label}"
+                single != null -> "确认这笔${postingDirection?.label}"
+                else ->
+                    "导入 ${batch.ready.size} 笔${direction?.importLabel(batch.ready.size, batch.negativeCount)}"
             }
 
     fun commit(request: LegacyImport) {
@@ -253,7 +290,7 @@ class LegacyReviewForm(private val session: LedgerSession) {
         val count = request.rows.size
         session.save(
             close = false,
-            success = "已导入 $count 笔${request.direction.label}",
+            success = "已导入 $count 笔${request.label}",
             after = { finishReview(request.rows.first().source) },
             change = request::apply,
         )

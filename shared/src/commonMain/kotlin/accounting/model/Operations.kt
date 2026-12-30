@@ -149,7 +149,7 @@ fun Book.importLegacy(
         val date = dateOverride ?: requireNotNull(raw.day) { "请选择发生日期" }
         Entry(
             id = "import:${raw.page}",
-            direction = type,
+            direction = raw.postingDirection(type),
             date = date,
             account = pocket.id,
             minor = amount,

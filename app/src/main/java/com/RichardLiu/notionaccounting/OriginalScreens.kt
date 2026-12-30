@@ -153,15 +153,18 @@ internal fun GlassPage.originalConflictScreen(id: String) {
             confirm("确认保留删除？", "移入最近删除后，这笔流水将不再计入收支。", "保留删除", true, action = ::submit)
         else submit()
     }
-    section((doc.current.item as Entry).direction.label)
     group {
-        line("本机版本", detail = local.description(s.mask))
-        line("Notion 版本", detail = remote.description(s.mask))
+        line(doc.choiceLabel(true), detail = local.description(s.mask))
+        line(doc.choiceLabel(false), detail = remote.description(s.mask))
     }
     hint(s.originalChoiceHint(doc))
     if (!remote.valid && !remote.removed) hint("原库金额、日期或字段格式无效，可在 Notion 修正后重新同步。", "orange")
-    action("保留本机版本", enabled = !s.saving && !s.busy) { choose(true) }
-    action("使用 Notion 版本", "secondary", !s.saving && !s.busy && (remote.valid || remote.removed)) {
+    action(doc.localChoiceTitle(), enabled = !s.saving && !s.busy) { choose(true) }
+    action(
+        doc.remoteChoiceTitle(),
+        "secondary",
+        !s.saving && !s.busy && (remote.valid || remote.removed),
+    ) {
         choose(false)
     }
 }

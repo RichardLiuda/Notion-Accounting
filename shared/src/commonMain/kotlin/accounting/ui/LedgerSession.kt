@@ -79,13 +79,17 @@ class LedgerSession(
         val link = legacyLink
         if (originalMode && link != null) book?.originalQueue(link) else null
     }
+    val incomeCorrections by derivedStateOf {
+        book?.incomeCorrections(legacyLink ?: previousNotion.saved).orEmpty()
+    }
 
     // Settings and the ledger share this count. Reuse it across selection and scroll changes.
     val syncIssues by derivedStateOf {
         val b = book ?: return@derivedStateOf 0
         b.conflictCount +
             b.documents.values.count { it.uncertainCreate } +
-            (originalQueue?.attention ?: 0)
+            (originalQueue?.syncIssues ?: 0) +
+            incomeCorrections.sumOf { it.count }
     }
 
     val pendingSync by derivedStateOf {

@@ -34,8 +34,16 @@ private suspend fun Notion.pullOriginal(
     val watermarks = options.watermarks.toMutableMap()
     val unreadable = if (full) mutableSetOf() else options.unreadable.toMutableSet()
     val all = mutableListOf<OriginalRemote>()
+    // Older snapshots did not retain the sign. Re-read the income table once,
+    // without forcing a second full scan of an unrelated large expense table.
+    val complete =
+        tables
+            .filter {
+                full || !options.checkedIncomeSigns && it.info.suggested == Direction.INCOME
+            }
+            .mapTo(mutableSetOf()) { it.source }
     for (table in tables) {
-        val since = watermarks[table.source]?.takeUnless { full }
+        val since = watermarks[table.source]?.takeUnless { table.source in complete }
         val filter = since?.let {
             timeFilter(
                 "last_edited_time",
@@ -51,7 +59,7 @@ private suspend fun Notion.pullOriginal(
     }
     // A just-reviewed exception may be years older than the incremental watermark.
     if (
-        full ||
+        complete.isNotEmpty() ||
             book.documents.values.any {
                 it.original == null && (it.current.item as? Entry)?.legacyPage != null
             }
@@ -69,21 +77,25 @@ private suspend fun Notion.pullOriginal(
         }
         for ((page, doc) in OriginalIndex(book).pages) {
             if (page in seen || doc.original?.base?.removed == true) continue
-            if (!full && doc.original != null) continue
+            if (doc.original != null && doc.original.source !in complete) continue
             val raw = book.documents["legacy:$page"]?.effective as? Legacy
             val source = doc.original?.source ?: raw?.source ?: continue
             val table = available[source] ?: continue
             val entry = doc.current.item as Entry
-            if (
-                doc.original == null &&
-                    (entry.direction != table.info.suggested || !entry.isPostedCny(book))
-            )
-                continue
+            if (doc.original == null) {
+                val direction = requireNotNull(table.info.suggested)
+                if (!entry.isPostedCny(book)) continue
+                if (
+                    entry.direction != direction &&
+                        entry.direction != raw?.postingDirection(direction)
+                )
+                    continue
+            }
             verifyMissing(table, page)
         }
-        if (full)
+        if (complete.isNotEmpty())
             for (raw in book.legacy) {
-                if (raw.page in seen) continue
+                if (raw.source !in complete || raw.page in seen) continue
                 val table = available[raw.source] ?: continue
                 verifyMissing(table, raw.page)
             }
@@ -93,6 +105,8 @@ private suspend fun Notion.pullOriginal(
             watermarks = watermarks,
             lastFull = if (full) start else options.lastFull,
             unreadable = unreadable,
+            checkedIncomeSigns =
+                options.checkedIncomeSigns || tables.any { it.info.suggested == Direction.INCOME },
         )
     return Pull(all, tables.legacyLink(updated))
 }
@@ -183,7 +197,9 @@ internal class OriginalSynchronizer(
         val writes = queue.uncertain + queue.create + queue.revise + queue.trash
         for ((i, expected) in writes.withIndex()) {
             progress("同步原库 · ${i+1} / ${writes.size}")
-            val table = byDirection.getValue((expected.current.item as Entry).direction)
+            val table =
+                expected.original?.let { byId.getValue(it.source) }
+                    ?: byDirection.getValue((expected.current.item as Entry).direction)
             try {
                 write(link, table, expected)
             } catch (e: UnreadableOriginalPage) {
@@ -216,7 +232,13 @@ internal class OriginalSynchronizer(
     private suspend fun write(link: LegacyLink, table: OriginalTable, expected: Document) {
         if (storage.apply { it }.documents[expected.id] != expected) return
         val row = expected.current.item as Entry
-        val prior = expected.original ?: OriginalState(table.source, key = row.originalKey())
+        val prior =
+            expected.original
+                ?: OriginalState(
+                    table.source,
+                    key = row.originalKey(),
+                    sourceDirection = table.info.suggested,
+                )
         val page = prior.page
         if (page == null) {
             val found = api.lookupOriginal(table, prior.key)

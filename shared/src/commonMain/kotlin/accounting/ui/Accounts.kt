@@ -1,6 +1,7 @@
 package accounting.ui
 
 import accounting.model.*
+import accounting.sync.isIncomeCorrection
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.runtime.*
@@ -289,6 +290,16 @@ fun EntryDetail(id: String) {
     var confirm by remember { mutableStateOf("") }
     val remaining = e.minor - b.entries.filter { it.refundOf == e.id }.sumOf { it.minor }
     val originalConflict = doc.needsOriginalChoice()
+    if (doc.isIncomeCorrection()) {
+        ScreenList {
+            item {
+                Empty(Symbol.Cloud, "负数收入待核对", "原收入页的金额为负，确认前仍按收入统计。", "核对负数收入") {
+                    s.host.open("sync", "Notion 同步", false)
+                }
+            }
+        }
+        return
+    }
     if (doc.remote != null || originalConflict) {
         ScreenList {
             item {

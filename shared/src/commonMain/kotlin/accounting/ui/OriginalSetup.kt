@@ -39,6 +39,7 @@ fun LedgerSession.originalSummary(): String {
     val queue = originalQueue ?: return "原库只读"
     return when {
         lastError.isNotBlank() -> "同步未完成，请在 Notion 同步中查看"
+        queue.corrections > 0 -> "有 ${queue.corrections} 笔负数收入待核对"
         queue.conflicts.isNotEmpty() -> "原库有 ${queue.conflicts.size} 笔冲突待选择"
         queue.uncertain.isNotEmpty() -> "有 ${queue.uncertain.size} 笔创建结果待核对"
         queue.unreadable > 0 -> "有 ${queue.unreadable} 个原页暂不可读，本机记录已保留"
@@ -52,12 +53,39 @@ fun LedgerSession.originalSummary(): String {
 /** The two snapshots remain on the device when sync is paused or a backup is restored. */
 fun Document.needsOriginalChoice() = remote == null && original?.conflict != null
 
+fun IncomeCorrection.amountText(mask: Boolean): String =
+    if (mask) "•••• $currency" else "${Money.text(total, currency)} $currency"
+
+fun IncomeCorrection.confirmation(mask: Boolean): String =
+    "将 $count 笔收入改为支出，合计 ${amountText(mask)}。保留原页、本机备注和金额，余额与统计会重新计算。"
+
+fun LedgerSession.correctIncome(plan: IncomeCorrection) {
+    if (busy || saving || plan !in incomeCorrections) {
+        notifyUser("账目已变化或正在同步，请重新核对")
+        return
+    }
+    save(close = false, success = "已将 ${plan.count} 笔收入改为支出", change = plan::apply)
+}
+
 fun LedgerSession.originalChoiceHint(doc: Document): String =
     when {
+        doc.hasImportedDebit() -> "原页金额为负。请选择要保留的金额、日期、分类和备注，两种选择都将这笔流水改为支出。"
         originalQueue?.conflicts?.contains(doc) == true -> "选择前这笔流水不会被覆盖，其他流水照常同步。"
         connection != null -> "这里显示上次读取的原库版本。选择后会按当前模板同步，不会写入原库。"
         else -> "这里显示上次读取的原库版本。选择只更新本机，恢复原库同步时会重新核对。"
     }
+
+fun Document.localChoiceTitle() = if (hasImportedDebit()) "保留本机内容并改为支出" else "保留本机版本"
+
+fun Document.remoteChoiceTitle() = if (hasImportedDebit()) "使用原页支出" else "使用 Notion 版本"
+
+fun Document.choiceLabel(local: Boolean): String {
+    val title = if (local) "本机版本" else "Notion 版本"
+    if (original?.sourceDirection != Direction.INCOME) return title
+    val value = if (local) originalValue() else original.conflict ?: return title
+    if (value.removed) return title
+    return "$title · ${if (value.negative) "支出" else "收入"}"
+}
 
 fun LedgerSession.entrySyncStatus(doc: Document): String {
     if (demo) return "仅示例"
@@ -66,12 +94,13 @@ fun LedgerSession.entrySyncStatus(doc: Document): String {
         return when {
             (doc.original?.page ?: (doc.current.item as? Entry)?.legacyPage) in
                 legacyLink?.original?.unreadable.orEmpty() -> "原页暂不可读"
+            doc.isIncomeCorrection() -> "负数收入待核对"
             doc in queue.conflicts -> "原库冲突待核对"
             doc in queue.uncertain -> "创建结果待核对"
             doc in queue.create || doc in queue.revise || doc in queue.trash -> "等待同步原库"
             doc in queue.relations -> "待补周月关联"
             doc.original?.page != null &&
-                legacyLink?.sources?.any { it.source == doc.original?.source } == true -> "已同步原库"
+                legacyLink?.sources?.any { it.source == doc.original.source } == true -> "已同步原库"
             else -> "保存在本机"
         }
     return when {
@@ -114,6 +143,7 @@ fun OriginalPreview.counts(): List<Pair<String, String>> = buildList {
     count("更新本机", merge.changed)
     count("本机移入回收站", merge.deleted)
     count("冲突待选择", queue.conflicts.size)
+    if (queue.corrections > 0) count("负数收入待核对", queue.corrections)
     if (queue.unreadable > 0) count("原页不可读 · 跳过", queue.unreadable)
     if (queue.uncertain.isNotEmpty()) count("创建待核对", queue.uncertain.size)
     count("旧账单独核对", merge.book.legacy.size)

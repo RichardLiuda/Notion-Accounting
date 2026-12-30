@@ -13,14 +13,16 @@ data class OriginalOptions(
     val lastSync: Long = 0,
     val otherSources: List<LegacySource> = emptyList(),
     val unreadable: Set<String> = emptySet(),
+    val checkedIncomeSigns: Boolean = false,
 )
 
 internal data class OriginalRemote(
     val raw: Legacy,
+    val sourceDirection: Direction,
     val key: String = "",
     val removed: Boolean = false,
 ) {
-    val value = raw.originalValue(removed)
+    val value = raw.originalValue(sourceDirection, removed)
 }
 
 internal fun Entry.originalKey() = "na:$id"
@@ -49,12 +51,16 @@ data class OriginalQueue(
     val relations: List<Document>,
     val localOnly: Int,
     val unreadable: Int,
+    val corrections: Int,
 ) {
     val pending
         get() = create.size + revise.size + trash.size
 
-    val attention
+    internal val syncIssues
         get() = conflicts.size + uncertain.size + relations.size + unreadable
+
+    val attention
+        get() = syncIssues + corrections
 }
 
 fun Book.originalQueue(link: LegacyLink): OriginalQueue {
@@ -67,19 +73,27 @@ fun Book.originalQueue(link: LegacyLink): OriginalQueue {
     val uncertain = mutableListOf<Document>()
     val relations = mutableListOf<Document>()
     var localOnly = 0
+    var corrections = 0
     val contested = receiptConflicts.values.flatten().mapTo(mutableSetOf()) { it.id }
     for (doc in documents.values) {
         val entry = doc.current.item as? Entry ?: continue
         val state = doc.original
-        val target = routes[entry.direction]?.source
+        // Once an expense has been matched to a negative income page, keep its
+        // parent for edits, trash, restore and relations. New entries use their own route.
+        val route = state?.sourceDirection ?: entry.direction
+        val target = routes[route]?.source
+        val matchedDebit =
+            route == Direction.INCOME && entry.direction == Direction.EXPENSE && state?.page != null
         when {
             (state?.page ?: entry.legacyPage) in unreadable -> continue
             target == null ||
+                (route != entry.direction && !matchedDebit) ||
                 doc.remote != null ||
                 doc.id in contested ||
                 !entry.isPostedCny(this) ||
                 (state != null && state.source != target) ||
                 (state == null && entry.legacyPage != null) -> if (!doc.current.removed) localOnly++
+            doc.isIncomeCorrection() -> corrections++
             state?.conflict != null -> conflicts.add(doc)
             state?.uncertain == true -> uncertain.add(doc)
             state?.page == null -> if (!doc.current.removed) create.add(doc)
@@ -97,6 +111,7 @@ fun Book.originalQueue(link: LegacyLink): OriginalQueue {
         relations,
         localOnly,
         unreadable.size,
+        corrections,
     )
 }
 
@@ -112,14 +127,16 @@ private fun Book.canAccept(doc: Document, value: OriginalValue, refunded: Long):
     val old = doc.current.item as Entry
     if (value.removed) return refunded == 0L
     if (!value.valid || requireNotNull(value.minor) < refunded) return false
-    val next = old.withOriginal(value)
+    val next = old.withOriginal(value, doc.original?.sourceDirection)
+    if (refunded > 0 && next.direction != Direction.EXPENSE) return false
     return runCatching { validateEntry(next) }.isSuccess
 }
 
-private fun Entry.withOriginal(value: OriginalValue): Entry =
+private fun Entry.withOriginal(value: OriginalValue, sourceDirection: Direction?): Entry =
     if (value.removed) this
     else
         copy(
+            direction = if (value.negative) Direction.EXPENSE else sourceDirection ?: direction,
             date = requireNotNull(value.date),
             minor = requireNotNull(value.minor),
             note = value.note,
@@ -128,12 +145,14 @@ private fun Entry.withOriginal(value: OriginalValue): Entry =
         )
 
 private fun Document.accept(value: OriginalValue, state: OriginalState): Document {
-    val row = (current.item as Entry).withOriginal(value)
+    val row = (current.item as Entry).withOriginal(value, state.sourceDirection)
     return copy(
         current = Version(row, removed = value.removed, superseded = current.superseded),
         original =
             state.copy(
-                base = if (value.removed) originalValue().copy(removed = true) else value,
+                base =
+                    if (value.removed) originalValue(state.sourceDirection).copy(removed = true)
+                    else value,
                 conflict = null,
                 sent = null,
                 linksDue = !value.removed && (state.linksDue || state.base?.date != value.date),
@@ -190,7 +209,9 @@ internal fun Book.mergeOriginal(
     for (incoming in rows) {
         val raw = incoming.raw
         val value = incoming.value
-        val direction = requireNotNull(bySource[raw.source]?.suggested) { "返回的页面不属于所选原库" }
+        val sourceDirection = requireNotNull(bySource[raw.source]?.suggested) { "返回的页面不属于所选原库" }
+        require(incoming.sourceDirection == sourceDirection) { "明细库方向已变更，请重新检查" }
+        val direction = raw.postingDirection(sourceDirection)
         require(seen.add(raw.page) && (incoming.key.isEmpty() || seenKeys.add(incoming.key))) {
             "原库中存在重复页面或流水标识，请先在 Notion 核对"
         }
@@ -236,6 +257,7 @@ internal fun Book.mergeOriginal(
                             incoming.key,
                             value,
                             linksDue = !initial && bySource.getValue(raw.source).hasSummaries(),
+                            sourceDirection = sourceDirection,
                         ),
                 )
             added++
@@ -248,13 +270,27 @@ internal fun Book.mergeOriginal(
             (keyed == null || keyed == doc) &&
                 (knownPage == null || knownPage == raw.page) &&
                 (old == null || old.source == raw.source) &&
-                (old?.key.isNullOrBlank() || old?.key == incoming.key)
+                (old?.sourceDirection == null || old.sourceDirection == sourceDirection) &&
+                (old?.key.isNullOrBlank() || old.key == incoming.key)
         ) {
             "原库页面或流水标识发生变化，已停止写入，请核对重复页和移动的页面"
         }
-        // An old import made into another currency/direction must never turn into a new upload.
+        val imported =
+            (documents[raw.id]?.effective as? Legacy)?.takeIf {
+                row.legacyPage == raw.page &&
+                    it.edited == row.legacyRevision &&
+                    (it.source.isBlank() || it.source == raw.source)
+            }
+        // An original debit may be in the income database. Never link a
+        // misrouted expense solely because the local amount happens to match.
+        val incomeDebit =
+            sourceDirection == Direction.INCOME &&
+                row.direction == Direction.EXPENSE &&
+                (old?.sourceDirection == Direction.INCOME ||
+                    imported?.negative == true ||
+                    (imported == null && knownPage == raw.page && value.negative))
         if (
-            row.direction != direction ||
+            (row.direction != sourceDirection && !incomeDebit) ||
                 !row.isPostedCny(this) ||
                 doc.remote != null ||
                 row.id in contested
@@ -263,18 +299,19 @@ internal fun Book.mergeOriginal(
             continue
         }
         matches++
-        val local = doc.originalValue()
-        val imported =
-            (documents[raw.id]?.effective as? Legacy)?.takeIf {
-                row.legacyPage == raw.page &&
-                    it.edited == row.legacyRevision &&
-                    (it.source.isBlank() || it.source == raw.source)
-            }
-        val base = old?.base ?: imported?.originalValue()
+        val local = doc.originalValue(sourceDirection)
+        // Earlier imports kept the raw row but posted its absolute value as income.
+        // Compare against that old projection so a sign-only change requires approval.
+        val base =
+            old?.base
+                ?: imported?.originalValue(sourceDirection)?.let {
+                    if (row.direction == Direction.INCOME) it.unsigned() else it
+                }
         val state =
             (old ?: OriginalState(raw.source, base = base)).copy(
                 page = raw.page,
                 key = incoming.key,
+                sourceDirection = sourceDirection,
             )
         val canLink = bySource.getValue(raw.source).hasSummaries()
         val ack = value == state.sent
@@ -296,9 +333,13 @@ internal fun Book.mergeOriginal(
                             )
                     )
                 }
+                doc.isIncomeCorrection() && value == base ->
+                    doc.copy(original = state.copy(conflict = null, sent = null))
                 state.conflict != null ->
                     doc.copy(original = state.copy(conflict = value, sent = null))
                 value == base -> doc.copy(original = state.copy(sent = null))
+                !value.removed && direction != row.direction ->
+                    doc.copy(original = state.copy(conflict = value, sent = null))
                 local == base && canAccept(doc, value, refunded[doc.id] ?: 0L) -> {
                     if (value.removed) deleted++ else changed++
                     val accepted = doc.accept(value, state)
@@ -316,8 +357,10 @@ internal fun Book.mergeOriginal(
 fun Book.chooseOriginal(expected: Document, keepLocal: Boolean): Book {
     require(documents[expected.id] == expected) { "记录已变更，请重新核对" }
     require(expected.remote == null) { "请先核对新版模板的冲突" }
+    require(!expected.isIncomeCorrection()) { "请在 Notion 同步中确认负数收入的支出方向" }
     val state = requireNotNull(expected.original)
     val other = requireNotNull(state.conflict)
+    if (keepLocal && expected.hasImportedDebit()) return replace(expected.asExpense())
     if (keepLocal)
         return replace(
             expected.copy(original = state.copy(base = other, conflict = null, sent = null))

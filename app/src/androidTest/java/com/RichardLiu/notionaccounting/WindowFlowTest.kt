@@ -1,6 +1,8 @@
 package com.RichardLiu.notionaccounting
 
 import accounting.model.Direction
+import accounting.model.Entry
+import accounting.model.Legacy
 import accounting.model.Range
 import accounting.model.importLegacy
 import accounting.storage.LedgerDatabase
@@ -1211,27 +1213,146 @@ class WindowFlowTest {
     }
 
     @Test
-    fun reviewTrashRequiresConfirmationAndDoesNotPostZero() {
+    fun mixedIncomeReviewPostsTheNegativeRowAsExpense() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            val date = LocalDate(2026, 11, 1)
+            val salary = Legacy("pay", "工资", "200", "工资", date, source = "sample")
+            val fee = Legacy("fee", "手续费", "-3.45", "其他", date, source = "sample")
+            scenario.onActivity { activity ->
+                activity.model.session.save(
+                    close = false,
+                    after = { activity.model.open("legacyReview", "旧账核对", true) },
+                ) {
+                    it.edit(salary, fee)
+                }
+            }
+            choose("收支方向")
+            choose("收入")
+            await("导入 2 笔收支")
+            await("收入 · 1 笔")
+            await("支出 · 1 笔")
+            noCaptureError()
+            choose("导入 2 笔收支")
+            waitFor("mixed sign amounts and balance") {
+                var posted = false
+                scenario.onActivity {
+                    val book = it.model.session.current
+                    posted =
+                        book.legacy.isEmpty() &&
+                            book.entries.size == 2 &&
+                            book.totals(book.entries).income == 20000L &&
+                            book.totals(book.entries).expense == 345L &&
+                            book.balance(book.accounts.single().id) == 19655L
+                }
+                posted
+            }
+        }
+    }
+
+    @Test
+    fun negativeIncomeRequiresExplicitConfirmationAndKeepsTheLocalNote() = withInteractiveWindows {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            val day = LocalDate(2026, 11, 1)
+            val raw = Legacy("fee", "手续费", "-3.45", "其他", day, source = "sample", edited = "v1")
+            scenario.onActivity { activity ->
+                activity.model.session.save(
+                    close = false,
+                    after = { activity.model.open("sync", "Notion 同步", false) },
+                ) { book ->
+                    val old =
+                        Entry(
+                            "import:fee",
+                            Direction.INCOME,
+                            day,
+                            book.accounts.single().id,
+                            345,
+                            "其他",
+                            "本机保留的备注",
+                            legacyPage = raw.page,
+                            legacyRevision = raw.edited,
+                        )
+                    book.edit(raw, old)
+                }
+            }
+            await("负数收入待核对")
+            choose("改为支出 · 1 笔")
+            await("确认改为支出")
+            choose("取消")
+            await("改为支出 · 1 笔")
+            scenario.onActivity {
+                val session = it.model.session
+                assertEquals(345L, session.incomeCorrections.single().total)
+                assertEquals(Direction.INCOME, session.current.entries.single().direction)
+            }
+            choose("改为支出 · 1 笔")
+            choose("确认改为支出")
+            waitFor("same imported entry after explicit confirmation") {
+                var done = false
+                scenario.onActivity {
+                    val session = it.model.session
+                    val book = session.current
+                    val row = book.entries.single()
+                    done =
+                        !session.saving &&
+                            session.incomeCorrections.isEmpty() &&
+                            row.direction == Direction.EXPENSE &&
+                            row.legacyPage == raw.page &&
+                            row.id == "import:fee" &&
+                            row.note == "本机保留的备注" &&
+                            book.documents[raw.id]?.effective == raw &&
+                            book.balance(row.account) == -345L
+                }
+                done
+            }
+            waitFor("no repeated correction") {
+                val root = automation.rootInActiveWindow ?: return@waitFor false
+                root.packageName?.toString() == target &&
+                    find(root, "改为支出 · 1 笔", false) == null &&
+                    find(root, "确认改为支出", false) == null
+            }
+        }
+    }
+
+    // On API 26 a Compose AlertDialog owns a second accessibility window.
+    // Track both windows so the active root follows focus back to the activity on cancel.
+    private fun withInteractiveWindows(test: () -> Unit) {
+        val info = automation.serviceInfo
+        val flags = info.flags
+        try {
+            info.flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            automation.serviceInfo = info
+            test()
+        } finally {
+            info.flags = flags
+            automation.serviceInfo = info
+        }
+    }
+
+    private fun choose(label: String) {
         // Compose exposes the sheet before its entrance ends, and can briefly
         // expose the old window while an alert exits. A non-clickable row is
         // also expected while the foreground sync owns the connection.
-        fun choose(label: String) {
-            var last = Rect()
-            var stableSince = 0L
-            waitFor("settled, actionable $label") {
-                val rect = Rect()
-                // Compose can expose the label as a child of the clickable row.
-                var node = find(automation.rootInActiveWindow, label, true)
-                while (node != null && !node.isClickable) node = node.parent
-                if (node?.isEnabled == true) node.getBoundsInScreen(rect)
-                if (rect != last) {
-                    stableSince = SystemClock.uptimeMillis()
-                    last = rect
-                }
-                !rect.isEmpty && SystemClock.uptimeMillis() - stableSince >= 250
+        var last = Rect()
+        var stableSince = 0L
+        waitFor("settled, actionable $label") {
+            val rect = Rect()
+            // Compose can expose the label as a child of the clickable row.
+            var node = find(automation.rootInActiveWindow, label, true)
+            while (node != null && !node.isClickable) node = node.parent
+            if (node?.isEnabled == true) node.getBoundsInScreen(rect)
+            if (rect != last) {
+                stableSince = SystemClock.uptimeMillis()
+                last = rect
             }
-            tap(last)
+            !rect.isEmpty && SystemClock.uptimeMillis() - stableSince >= 250
         }
+        tap(last)
+    }
+
+    @Test
+    fun reviewTrashRequiresConfirmationAndDoesNotPostZero() {
         OriginalDeviceFixture(runner.targetContext, review = true).use { fixture ->
             ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
                 await("记一笔支出")
