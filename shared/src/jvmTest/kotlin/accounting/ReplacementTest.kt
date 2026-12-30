@@ -103,6 +103,131 @@ class ReplacementTest {
         }
     }
 
+    @Test
+    fun originalSyncRequiresFreshExplicitOptInAndPersistsWithTheExistingCredential() =
+        exercise { host, session, _ ->
+            val fixture = OriginalWorkspace(session.current)
+            fixture.addRemote()
+            val credential = "fixture-original-secret"
+            session.includeLegacy(LegacyPreview(fixture.saved, emptyList(), emptyMap()), credential)
+            val oldWrites = host.writes
+            val first =
+                fixture.api.previewOriginal(session.current, fixture.saved, fixture.account.id)
+            val local = fixture.local(direction = Direction.INCOME)
+            session.apply { it.edit(local) }
+            assertFails { session.activateOriginal(first, fixture.api) }
+            assertTrue(fixture.writes.isEmpty())
+            assertFalse(session.originalMode)
+            val next =
+                fixture.api.previewOriginal(session.current, fixture.saved, fixture.account.id)
+            assertEquals(1, next.queue.create.size)
+            assertEquals(1, next.merge.newEntries)
+            session.activateOriginal(next, fixture.api)
+            assertTrue(session.originalMode)
+            assertEquals(2, session.current.entries.size)
+            assertEquals(1, session.originalQueue?.pending)
+            assertEquals(0, fixture.detailCreates)
+            session.synchronize(false) {
+                assertEquals(credential, it)
+                fixture.api
+            }
+            assertEquals(1, fixture.detailCreates)
+            assertEquals(0, session.originalQueue?.pending)
+            val written = format.decodeFromString<LegacyLink>(session.store.option("legacy")!!)
+            assertEquals(session.legacyLink, written)
+            assertTrue(requireNotNull(written.original).lastSync > 0)
+            assertEquals(session.current.documents, session.store.load().documents)
+            assertFalse(format.encodeToString(session.current.archive()).contains(credential))
+            assertEquals(oldWrites, host.writes)
+            assertFails {
+                session.includeLegacy(
+                    LegacyPreview(fixture.saved, emptyList(), emptyMap()),
+                    "other-token",
+                    written,
+                )
+            }
+            val other = Account(name = "备用", currency = "CNY")
+            assertFails { session.apply { it.edit(other, fixture.account.copy(hidden = true)) } }
+            session.pauseOriginal()
+            withTimeout(4000) { while (session.busy) delay(10) }
+            assertFalse(session.originalMode)
+            assertEquals(credential, host.secret("legacy"))
+            assertNull(session.originalQueue)
+            session.apply { it.edit(local.copy(note = "暂停时更改")) }
+            session.synchronize(false) { fail("Automatic sync while paused") }
+            val resume =
+                fixture.api.previewOriginal(
+                    session.current,
+                    requireNotNull(session.legacyLink),
+                    fixture.account.id,
+                )
+            assertEquals(0, resume.queue.create.size)
+            assertEquals(1, resume.queue.revise.size)
+            assertEquals(0, resume.missingKeys)
+        }
+
+    @Test
+    fun pausedConflictRemainsReviewableOfflineAndNewEditsAreRecheckedOnResume() =
+        exercise { _, session, _ ->
+            val fixture = OriginalWorkspace(session.current)
+            val page = fixture.addRemote()
+            session.includeLegacy(LegacyPreview(fixture.saved, emptyList(), emptyMap()), "fixture")
+            val plan =
+                fixture.api.previewOriginal(session.current, fixture.saved, fixture.account.id)
+            session.activateOriginal(plan, fixture.api)
+            val row = session.current.entries.single()
+            session.apply { it.edit(row.copy(minor = 700L)) }
+            fixture.modify(page, obj("Amount" to obj("number" to 12)))
+            session.synchronize(true) { fixture.api }
+            val pending = requireNotNull(session.originalQueue).conflicts.single()
+            val count = fixture.writes.size
+            session.pauseOriginal()
+            withTimeout(4000) { while (session.busy) delay(10) }
+            val cached = session.store.load().documents.getValue(pending.id)
+            assertTrue(cached.needsOriginalChoice())
+            assertTrue("只更新本机" in session.originalChoiceHint(cached))
+            session.apply { it.chooseOriginal(cached, true) }
+            session.apply { it.edit(row.copy(minor = 800L)) }
+            session.synchronize(false) { fail("Automatic write after pausing") }
+            fixture.modify(page, obj("Amount" to obj("number" to 15)))
+            val resume =
+                fixture.api.previewOriginal(
+                    session.current,
+                    requireNotNull(session.legacyLink),
+                    fixture.account.id,
+                )
+            assertEquals(1, resume.queue.conflicts.size)
+            assertEquals(0, resume.queue.pending)
+            assertEquals(800L, session.current.entries.single().minor)
+            assertEquals(count, fixture.writes.size)
+        }
+
+    @Test
+    fun failureToCommitOriginalBindingsLeavesNoActiveWriterAndCanResumeWithoutReaddingColumns() =
+        exercise { host, s, path ->
+            val fixture = OriginalWorkspace(s.current)
+            fixture.addRemote()
+            s.includeLegacy(LegacyPreview(fixture.saved, emptyList(), emptyMap()), "preserved")
+            val first = fixture.api.previewOriginal(s.current, fixture.saved, fixture.account.id)
+            val before = s.current
+            sql(
+                path,
+                "CREATE TRIGGER reject_sync BEFORE INSERT ON preferences WHEN NEW.name='legacy' BEGIN SELECT RAISE(ABORT, 'test'); END",
+            )
+            assertFails { s.activateOriginal(first, fixture.api) }
+            assertSame(before, s.current)
+            assertEquals(before.documents, s.store.load().documents)
+            assertFalse(s.originalMode)
+            assertEquals("preserved", host.secret("legacy"))
+            assertEquals(2, fixture.writes.size)
+            sql(path, "DROP TRIGGER reject_sync")
+            val again = fixture.api.previewOriginal(s.current, fixture.saved, fixture.account.id)
+            assertEquals(0, again.missingKeys)
+            s.activateOriginal(again, fixture.api)
+            assertEquals(2, fixture.writes.size)
+            assertTrue(s.originalMode)
+        }
+
     private fun sql(path: String, statement: String) {
         BundledSQLiteDriver().open(path).use { db -> db.prepare(statement).use { it.step() } }
     }

@@ -199,7 +199,10 @@ fun LedgerPage() {
         remember(b, s.day) { b.occurrences(s.day).filter { !it.completed && it.due <= s.day } }
     val pending = b.entries.filter { it.pending && it.date <= s.day }
     val count = due.size + pending.size
-    val conflicts = b.conflictCount + b.documents.values.count { it.uncertainCreate }
+    val conflicts =
+        b.conflictCount +
+            b.documents.values.count { it.uncertainCreate } +
+            (s.originalQueue?.attention ?: 0)
     val new = b.entries.isEmpty() && b.plans.isEmpty() && !s.demo
     val current = month == s.day.monthStart()
     val totals = remember(rows, b) { b.totals(rows) }
@@ -348,7 +351,10 @@ fun LedgerPage() {
                                 Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                             ) {
-                                TextAction("连接 Notion") { s.host.open("sync", "Notion 同步", false) }
+                                if (s.connection == null && !s.originalMode)
+                                    TextAction("连接 Notion") {
+                                        s.host.open("sync", "Notion 同步", false)
+                                    }
                                 TextAction("体验示例账本") { s.demoMode(true) }
                             }
                         }
@@ -368,12 +374,13 @@ fun LedgerPage() {
                     }
             }
         transactions(rows, s, b)
-        if (s.connection != null && !s.demo)
+        if ((s.connection != null || s.originalMode) && !s.demo)
             item("status") {
                 Gap()
                 Hint(
                     when {
                         s.busy -> s.progress
+                        s.originalMode -> s.originalSummary()
                         b.unsent > 0 -> "本机已保存 · ${b.unsent} 条等待同步"
                         else -> "已同步到 Notion"
                     }

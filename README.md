@@ -1,4 +1,4 @@
-# Notion Accounting 2.2
+# Notion Accounting 2.3
 
 在 iPhone 和 Android 手机上离线记账，按实际到账日记录工资，用自己的 Notion 同步。打开应用就是「添加交易」。默认支出、吃饭，填金额后点「记一笔支出」即可。
 
@@ -7,6 +7,12 @@
 | ![UiUi 添加交易](docs/screens/android-quick.png) | ![核对收支与结余](docs/screens/android-ledger.png) | ![夜间使用的玻璃界面](docs/screens/android-dark.png) | ![iPhone 快速添加](docs/screens/ios-quick.png) |
 
 截图取自模拟器，使用虚构账目。iPhone 和 Android 手机按竖屏设计。桌面端暂缓。
+
+### 2.3.0 原库同步和面板导航
+
+- **接着用原账本**　打开「设置 → Notion 同步 → 启用原库双向同步」。可复用已经接入的支出、收入明细库。先选接收新流水的人民币账户，再点「预览同步」。[原库接入说明](docs/Notion-接入与迁移.md#original-sync)。
+- **确认后再写入**　预览分别列出待补传、原页匹配、更新、删除、冲突和留在本机的笔数。只同步人民币已入账收支。已匹配的旧账保留账户和原页面。已有模板同步时先断开模板，两种自动写入方式只能选一种。
+- **逐层返回**　Android 液态玻璃界面的日期选择、单笔旧账核对、离线备份预览和连接预览在当前面板里推进。用左上角返回或系统返回退一层。手势中途取消会留在当前页，系统开启减少动态效果时跳过位移动画。
 
 ### Android 2.2.9 滚动、选日期与草稿
 
@@ -82,7 +88,7 @@
 
 - **新建账本**　进入「设置 → Notion 同步 → 创建新账本模板」，授权一个空白父页面，应用会在其中创建数据库和视图。
 - **第二台手机**　选择「连接已有模板」，粘贴第一台手机复制的数据库 ID。先核对两边的账本预览，加入另一账本会替换本地内容。
-- **延续旧版**　在「设置 → Notion 同步 → 只读接入旧库」检查本机配置。可粘贴总览页或明细库链接，也可用个人令牌查找授权库。分别核对支出和收入来源的日期、方向、账户和币种后才入账。新流水只写新版模板，原库及周、月总结保持不变。
+- **延续旧版**　在「设置 → Notion 同步 → 只读接入旧库」检查本机配置。可粘贴总览页或明细库链接，也可用个人令牌查找授权库。分别核对支出和收入来源的日期、方向、账户和币种后才入账。只读接入不会写回。想继续使用原来的周月总结时，可单独确认启用原库双向同步。
 - **本地换机**　在原设备「设置 → 导出账本」，将文件转到新设备，再用「从文件恢复」预览并确认。JSON 文件含明文账目，不含连接令牌。请妥善保存，换机后需重新配置同步。
 
 完整步骤见 [Notion 接入与旧账迁移](docs/Notion-接入与迁移.md)。当前已用模拟接口验证同步，尚未在真实 Notion 工作区完成联调。建议先用空白测试页核对，再连接个人账本。
@@ -113,7 +119,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 | 用途 | 构建方法 | 安装效果 |
 | --- | --- | --- |
-| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.2.9-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.3.0-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
 | 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion Accounting Preview」，数据独立 |
 | 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
 
@@ -121,7 +127,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 ### iPhone
 
-在 Apple 芯片 Mac 上打开 [NotionAccounting.xcodeproj](iosApp/NotionAccounting.xcodeproj)，选择 `NotionAccounting` 和一台 iPhone 模拟器运行。Xcode 会调用 [build-shared.sh](iosApp/build-shared.sh) 构建对应的静态框架。当前支持 arm64 模拟器与 arm64 真机。真机安装需在 Xcode 中配置自己的签名团队。
+iPhone 2.3.0 与 Android 共用原库同步、冲突核对和离线账本。使用 Apple 芯片 Mac 时，打开 [NotionAccounting.xcodeproj](iosApp/NotionAccounting.xcodeproj)，选择 `NotionAccounting` 和一台 iPhone 模拟器运行。Xcode 会调用 [build-shared.sh](iosApp/build-shared.sh) 构建对应的静态框架。当前支持 arm64 模拟器与 arm64 真机。真机安装需在 Xcode 中配置自己的签名团队。
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer

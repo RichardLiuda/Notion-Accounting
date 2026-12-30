@@ -286,11 +286,13 @@ fun EntryDetail(id: String) {
     val a = b.accounts.find { it.id == e.account } ?: return Missing()
     var confirm by remember { mutableStateOf("") }
     val remaining = e.minor - b.entries.filter { it.refundOf == e.id }.sumOf { it.minor }
-    if (doc.remote != null) {
+    val originalConflict = doc.needsOriginalChoice()
+    if (doc.remote != null || originalConflict) {
         ScreenList {
             item {
-                Empty(Symbol.Cloud, "这笔流水需要核对", "两个设备的改动存在分歧。", "核对版本") {
-                    s.host.open("resolve/$id", "处理冲突", true)
+                Empty(Symbol.Cloud, "这笔流水需要核对", "本机和 Notion 有不同修改，选择前不会覆盖。", "核对版本") {
+                    if (originalConflict) s.host.open("originalConflict/$id", "选择流水版本", true)
+                    else s.host.open("resolve/$id", "处理冲突", true)
                 }
             }
         }
@@ -366,12 +368,7 @@ fun EntryDetail(id: String) {
                         e.pending -> "待到账"
                         else -> "已入账"
                     },
-                    when {
-                        s.demo -> "仅示例"
-                        s.connection == null -> "保存在本机"
-                        doc.dirty -> "等待同步"
-                        else -> "已同步"
-                    },
+                    s.entrySyncStatus(doc),
                 )
             }
             Gap()

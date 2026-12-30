@@ -2,7 +2,19 @@
 
 适用于 Android 2.2.4 及以上版本。日志只写入 Android Logcat。应用不生成日志文件，也不上传日志。
 
-## 在 Android Studio 调试 2.2.9
+## 在 Android Studio 调试 2.3.0
+
+### 面板里的下一层
+
+打开「详细记账」，依次进入账户、分类和日期。每次点返回都应回到同一张表单，金额、备注和滚动位置保留。日期是独立的单日选择器。检查进出时标题和内容能一起移动，收起后表单可立即继续输入。系统开启减少动态效果时应直接到达目标。
+
+在测试账本运行 `WindowFlowTest.recreatedDatePickerReturnsThroughTheReviewAndNeverPostsTheException`，检查「旧账核对 → 核对流水 → 日期」重建窗口后仍能逐层退回。模拟连接可运行 `WindowFlowTest.originalConnectionPreviewsBeforeWritingAndCanReturnToReadOnly`，验证原库预览、返回和确认。确认层用虚构数据，连接表单保持安全窗口。请勿为录屏关闭凭据保护。
+
+如果界面仍然瞬间跳到下一页，先排除系统关闭动画的情况，再按操作类型定位。
+
+- 进入核对详情、备份预览或同步预览时，检查 `GlassPage.step` 是否在第一行控件生成前调用。父页和子页需要独立的控件标识，UiUi 的导航控制器才能保留父页并推入子页。
+- 在详情中打开日期时，面板应依次保留列表、详情、选择器三层。用 `LedgerSceneTests` 的 `sheetSteps` 检查转场中间位置、取消返回和窗口重建。取消后应仍能选择日期。
+- 只在兼容界面快速返回时出现误触，检查 `SheetStep` 的转场状态。移动中的两页都应暂停点击与无障碍操作，停稳后只允许当前页响应。
 
 ### 滚动到标题下方
 

@@ -31,8 +31,8 @@ android {
         minSdk = 26
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 14
-        versionName = "2.2.9"
+        versionCode = 15
+        versionName = "2.3.0"
         ndk {
             abiFilters += providers.gradleProperty("ledgerAbis")
                 .getOrElse("arm64-v8a,armeabi-v7a,x86_64,x86")
@@ -107,4 +107,5 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test:core:1.7.0")
+    androidTestImplementation("io.ktor:ktor-client-mock:3.6.3")
 }

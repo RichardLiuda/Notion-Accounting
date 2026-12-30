@@ -1385,6 +1385,78 @@ void scrollWindow() {
     s.tap("replacement");
 }
 
+void sheetSteps() {
+    Scene s;
+    s.show(quick());
+    Page form{{"page", "legacyReview", "核对列表", "0", "", "", "", "modal", "", {"2", "0"}},
+              {{"line", "row", "待核对", "", "", "", "", "tap"}}};
+    s.show(form);
+    const auto sheet = std::dynamic_pointer_cast<NavigationController>(s.ledger.root()->presentedViewController());
+    require(sheet != nullptr, "missing parent sheet");
+    const auto parent = sheet->topViewController();
+    auto child = form;
+    child.header.flags = "modal,nested";
+    child.header.title = "核对流水";
+    child.rows = {{"line", "select", "发生日期", "", "", "", "", "tap"}};
+    auto picker = child;
+    picker.header.extras[1] = "1";
+    picker.header.key += "/overlay";
+    picker.header.title = "发生日期";
+    picker.rows = {{"dateRange", "day", "2024年2月", "2024-02", "2024-02-01", "", "", "tap,single", "",
+                    {"3", "29", "一二三四五六日", "2024-02-01", "2024-02-01"}}};
+    auto transition = [&](Page next, bool push, size_t levels) {
+        auto prior = sheet->topViewController();
+        s.ledger.update(std::move(next));
+        s.advance(5);
+        auto destination = sheet->topViewController();
+        require(prior != destination && sheet->isTransitioning(), "sheet step hard cut");
+        const auto moving = (push ? destination : prior)->view()->convertDrawnPointToView({0, 0}, s.window);
+        require(moving && moving->x > 1 && moving->x < 410, "missing sheet transition frame");
+        s.validateComposition();
+        s.advance(95);
+        require(!sheet->isTransitioning() && sheet->viewControllers().size() == levels &&
+                    sheet->viewControllers().front() == parent, "sheet stack reset");
+    };
+    transition(child, true, 2);
+    transition(picker, true, 3);
+    require(s.node("day", "today").bounds.size.width > 110, "missing single date shortcut");
+    require(s.ledger.predictiveBack(GlassLedger::BackPhase::Start, .42), "nested pop blocked");
+    s.advance(3);
+    s.ledger.predictiveBack(GlassLedger::BackPhase::Cancel);
+    s.advance(96);
+    require(s.events.empty() && sheet->viewControllers().size() == 3, "cancelled picker lost its parent");
+    transition(child, false, 2);
+    transition(form, false, 1);
+    require(s.events.empty() && !sheet->isModalInPresentation(), "step fired an extra back");
+    {
+        Scene restored;
+        restored.show(quick());
+        restored.ledger.update(picker, {form, child});
+        restored.advance(110);
+        auto nav = std::dynamic_pointer_cast<NavigationController>(
+            restored.ledger.root()->presentedViewController());
+        require(nav && nav->viewControllers().size() == 3, "lost covered sheet screens on recreation");
+        require(restored.ledger.predictiveBack(GlassLedger::BackPhase::Start, .35),
+                "restored picker could not preview its detail");
+        restored.advance(4);
+        restored.validateComposition();
+        restored.ledger.predictiveBack(GlassLedger::BackPhase::Cancel);
+        restored.advance(100);
+        restored.show(child);
+        require(restored.ledger.predictiveBack(GlassLedger::BackPhase::Start, .5),
+                "restored detail could not preview the form");
+        restored.ledger.predictiveBack(GlassLedger::BackPhase::Cancel);
+        restored.advance(100);
+        require(restored.events.empty() && nav->viewControllers().size() == 2,
+                "cancel on a restored step lost its parent");
+    }
+    child.reduceMotion = true;
+    s.ledger.update(child);
+    s.advance(2);
+    require(!sheet->isTransitioning() && sheet->viewControllers().size() == 2, "reduced motion ignored");
+    s.show(quick());
+}
+
 void dateRangePicker() {
     Scene s;
     Page report{{"page", "report", "统计", "1", "", "", "", "root", "", {"0", "0"}},
@@ -1599,6 +1671,7 @@ int main() {
         navigationChecks();
         predictiveBack();
         recordTools();
+        sheetSteps();
         dateRangePicker();
         confirmationAlerts();
         quickTile();

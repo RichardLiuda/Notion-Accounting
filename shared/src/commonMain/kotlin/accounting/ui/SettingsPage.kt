@@ -28,6 +28,7 @@ fun SettingsPage(header: (@Composable () -> Unit)? = null) {
                     Line(
                         "Notion 同步",
                         when {
+                            s.originalMode -> "原库双向"
                             s.connection != null -> "已连接"
                             s.legacyLink != null -> "旧库只读"
                             s.previousNotion.found -> "发现旧版配置"

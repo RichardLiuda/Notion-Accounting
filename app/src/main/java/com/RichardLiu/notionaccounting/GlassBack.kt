@@ -78,7 +78,7 @@ internal class GlassBack(
             return
         }
         if (layer == null) return
-        // UiUi's history menu and command submenus can consume even a physical Back key.
+        // Both the main and presented navigation stacks can have a native history menu.
         if (gesture?.preview == true || layer.checkNativeMenu) {
             settling = gesture ?: Gesture(layer, BackEventCompat.EDGE_LEFT)
             send(COMMIT, 0f, gesture?.edge ?: BackEventCompat.EDGE_LEFT)

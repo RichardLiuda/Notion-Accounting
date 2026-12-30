@@ -49,9 +49,11 @@ class WindowFlowTest {
         clickable: Boolean = false,
     ): AccessibilityNodeInfo? {
         if (root == null || root.packageName?.toString() != target) return null
-        val matches =
-            root.text?.toString()?.substringBefore("，") == label ||
-                root.contentDescription?.toString()?.substringBefore("，") == label
+        fun matchesLabel(value: CharSequence?): Boolean {
+            val text = value?.toString() ?: return false
+            return text == label || text.substringBefore("，") == label
+        }
+        val matches = matchesLabel(root.text) || matchesLabel(root.contentDescription)
         if (
             matches &&
                 root.isVisibleToUser &&
@@ -139,11 +141,12 @@ class WindowFlowTest {
         }
     }
 
-    // SurfaceFlinger can still show the old page after UiUi starts the transition.
-    // Take the first frame where the blue 记录 tab has slid under the held finger.
+    // SurfaceFlinger can still show a previous MOVE event after the finger stops.
+    // Wait for the blue 记录 tab to settle under the held finger, using its own center.
     // Neither of the two icons under test participates in this readiness check.
     private fun heldBackFrame(selected: Rect): Bitmap {
         var frame: Bitmap? = null
+        var previousCenter: Int? = null
         waitFor("selected tab to enter the held transition") {
             val image = automation.takeScreenshot() ?: return@waitFor false
             val w = selected.width()
@@ -151,8 +154,19 @@ class WindowFlowTest {
             val h = selected.height() / 2
             val pixels = IntArray(w * h)
             image.getPixels(pixels, 0, w, x0, selected.top, w, h)
-            val blue = pixels.count { (it and 255) - (it shr 16 and 255) > 95 }
-            if (blue > pixels.size / 200) frame = image else image.recycle()
+            var blue = 0
+            var sum = 0L
+            pixels.forEachIndexed { i, color ->
+                if ((color and 255) - (color shr 16 and 255) > 95) {
+                    blue++
+                    sum += i % w
+                }
+            }
+            val center = if (blue > pixels.size / 200) (sum / blue).toInt() else null
+            if (center != null && previousCenter?.let { kotlin.math.abs(it - center) <= 1 } == true)
+                frame = image
+            else image.recycle()
+            previousCenter = center
             frame != null
         }
         return requireNotNull(frame)
@@ -357,11 +371,14 @@ class WindowFlowTest {
             tap("关闭")
             await("月", true)
             tap("自选")
-            tap("2024年2月")
+            // The report underneath has three controls starting with the same
+            // month. Require the sheet's day grid and the full wheel-toggle label.
+            await("2024年2月29日", true)
+            tap("2024年2月，选择年月")
             activate("2024年", AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
-            await("2023年2月", true)
+            await("2023年2月，显示日历", true)
             activate("2023年", AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-            await("2024年2月", true)
+            await("2024年2月，显示日历", true)
             tap("选择日期")
             tap("2024年2月20日")
             await("开始日  2月20日", true)
@@ -502,7 +519,9 @@ class WindowFlowTest {
         // WindowTestActivity owns a fresh, disposable database. Keep a full month of records
         // in view, including the pending review banner, without opening the user's ledger.
         val rounds =
-            InstrumentationRegistry.getArguments().getString("tabRounds")?.toIntOrNull()
+            InstrumentationRegistry.getArguments()
+                .getString("tabRounds")
+                ?.toIntOrNull()
                 ?.coerceIn(2, 8) ?: 2
         ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
             await("记一笔支出")
@@ -512,15 +531,21 @@ class WindowFlowTest {
                 native = activity.window.decorView.nativeSurface()
                 activity.model.session.save(close = false) { initial ->
                     val pending = initial.edit(*rows.toTypedArray())
-                    pending.importLegacy(rows.take(1959), pending.activeAccounts.first(), Direction.EXPENSE)
+                    pending.importLegacy(
+                        rows.take(1959),
+                        pending.activeAccounts.first(),
+                        Direction.EXPENSE,
+                    )
                 }
             }
             waitFor("1959 entries and 10 outstanding reviews") {
                 var ready = false
                 scenario.onActivity { activity ->
                     val session = activity.model.session
-                    ready = !session.saving && session.current.entries.size == 1959 &&
-                        session.current.legacy.size == 10
+                    ready =
+                        !session.saving &&
+                            session.current.entries.size == 1959 &&
+                            session.current.legacy.size == 10
                 }
                 ready
             }
@@ -577,7 +602,9 @@ class WindowFlowTest {
             }
             tap("待核金额")
             await("核实金额")
-            tap("返回核对列表")
+            var inGlass = false
+            scenario.onActivity { inGlass = it.window.decorView.nativeSurface() }
+            tap(if (inGlass) "返回" else "返回核对列表")
             await("待核小数")
             tap("待核金额")
             // The Compose sheet can have a separate window. Measuring the activity's IME
@@ -660,6 +687,160 @@ class WindowFlowTest {
             for (status in listOf("连接令牌", "交易库", "周度总结", "月度总结")) await(status)
             val focused = automation.rootInActiveWindow.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             assertFalse("Opening recovery should not begin editing", focused?.isEditable == true)
+        }
+    }
+
+    @Test
+    fun originalConnectionPreviewsBeforeWritingAndCanReturnToReadOnly() {
+        fun reveal(label: String) {
+            SystemClock.sleep(450)
+            repeat(4) {
+                val bounds = Rect()
+                var visible = false
+                // Compose can remove the dialog window before accessibility has
+                // reattached to the activity. Never send a swipe during that gap.
+                waitFor("active app window while revealing $label") {
+                    val root = automation.rootInActiveWindow ?: return@waitFor false
+                    if (root.packageName?.toString() != target) return@waitFor false
+                    if (find(root, "使用 Notion 版本", false) != null) return@waitFor false
+                    root.getBoundsInScreen(bounds)
+                    visible = find(root, label, true, true) != null
+                    !bounds.isEmpty
+                }
+                if (visible) return
+                val down = SystemClock.uptimeMillis()
+                val x = bounds.exactCenterX()
+                pointer(down, MotionEvent.ACTION_DOWN, x, bounds.height() * .76f)
+                for (i in 1..16) {
+                    SystemClock.sleep(14)
+                    pointer(down, MotionEvent.ACTION_MOVE, x, bounds.height() * (.76f - i * .027f))
+                }
+                pointer(down, MotionEvent.ACTION_UP, x, bounds.height() * .33f)
+                SystemClock.sleep(570)
+            }
+        }
+        OriginalDeviceFixture(runner.targetContext).use { fixture ->
+            ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+                await("记一笔支出")
+                tap("设置")
+                tap("Notion 同步")
+                tap("启用原库双向同步")
+                await("查找已授权的明细库")
+                reveal("预览同步")
+                tap("预览同步")
+                await("待上传新流水")
+                assertEquals(0, fixture.schemaChanges)
+                assertEquals(0, fixture.uploads)
+                tap("返回")
+                await("查找已授权的明细库")
+                assertEquals(0, fixture.schemaChanges)
+                reveal("预览同步")
+                tap("预览同步")
+                await("待上传新流水")
+                reveal("启用并补传 1 笔")
+                tap("启用并补传 1 笔")
+                waitFor("only the posted CNY expense was synchronized") {
+                    var done = false
+                    scenario.onActivity {
+                        val s = it.model.session
+                        done = !s.busy && s.originalMode && s.originalQueue?.pending == 0
+                    }
+                    done
+                }
+                assertEquals(2, fixture.schemaChanges)
+                assertEquals(1, fixture.uploads)
+                // Change the same expense on both sides. Open the actual sheet with the
+                // conflicting document, and verify that no amount changes before the choice.
+                fixture.changeRemoteAmount()
+                scenario.onActivity {
+                    it.model.session.save(close = false) { book ->
+                        val row = book.entries.single { !it.pending }
+                        book.edit(row.copy(minor = 1800L))
+                    }
+                }
+                waitFor("both versions retained for review") {
+                    var waiting = false
+                    scenario.onActivity {
+                        val s = it.model.session
+                        waiting = !s.busy && s.originalQueue?.conflicts?.size == 1
+                    }
+                    waiting
+                }
+                var lastSync = 0L
+                scenario.onActivity {
+                    val s = it.model.session
+                    assertEquals(1800L, s.current.entries.single { !it.pending }.minor)
+                    lastSync = requireNotNull(s.legacyLink?.original).lastSync
+                    val doc = requireNotNull(s.originalQueue).conflicts.single()
+                    it.model.open("originalConflict/${doc.id}", "选择流水版本", true)
+                }
+                await("保留本机版本")
+                tap("使用 Notion 版本")
+                // Pause is intentionally disabled while the automatic sync is re-checking
+                // the choice. Wait for its actual receipt and verify the persisted result.
+                waitFor("automatic sync confirmed only the chosen amount") {
+                    var resolved = false
+                    scenario.onActivity {
+                        val s = it.model.session
+                        resolved =
+                            it.model.modal == null &&
+                                !s.saving &&
+                                !s.busy &&
+                                (s.legacyLink?.original?.lastSync ?: 0L) > lastSync &&
+                                s.originalQueue?.pending == 0 &&
+                                s.originalQueue?.conflicts?.isEmpty() == true &&
+                                s.current.entries.single { !it.pending }.minor == 2500L &&
+                                s.current.entries.single { it.pending }.minor == 1234L
+                    }
+                    resolved
+                }
+                assertEquals(1, fixture.uploads)
+                reveal("暂停双向同步")
+                tap("暂停双向同步")
+                tap("暂停")
+                await("启用原库双向同步")
+                scenario.onActivity {
+                    assertFalse(it.model.session.originalMode)
+                    assertEquals(2, it.model.session.current.entries.size)
+                    assertEquals(2, it.model.session.legacyLink?.sources?.size)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun recreatedDatePickerReturnsThroughTheReviewAndNeverPostsTheException() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            var native = false
+            scenario.onActivity { native = it.window.decorView.nativeSurface() }
+            org.junit.Assume.assumeTrue("Requires UiUi nested sheets", native)
+            val rows = syntheticReviewRows().subList(1959, 1961)
+            scenario.onActivity { activity ->
+                activity.model.session.save(
+                    close = false,
+                    after = { activity.model.open("legacyReview", "旧账核对", true) },
+                ) {
+                    it.edit(*rows.toTypedArray())
+                }
+            }
+            tap("待核金额")
+            val before = await("核实金额", true)
+            tap("发生日期")
+            val today = await("今天", true)
+            scenario.recreate()
+            assertEquals(today, await("今天", true))
+            tap("返回")
+            assertEquals(before, await("核实金额", true))
+            tap("返回")
+            await("待核小数", true)
+            tap("关闭")
+            await("记一笔支出")
+            assertNull(find(automation.rootInActiveWindow, "记一笔支出", true))
+            scenario.onActivity {
+                assertEquals(2, it.model.session.current.legacy.size)
+                assertTrue(it.model.session.current.entries.isEmpty())
+            }
         }
     }
 

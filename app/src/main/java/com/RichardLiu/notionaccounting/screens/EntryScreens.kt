@@ -229,10 +229,12 @@ internal fun GlassPage.entryEditorScreen() {
     if (posting && reference?.pending != true) return unavailable("这笔收入已经处理。")
     if (kind == "transfer" && b.activeAccounts.none { it.id == key }) return unavailable("转出账户已停用。")
     val old = reference?.takeUnless { refund }
+    val matched = old != null && b.documents[old.id]?.original != null
     val locked =
         posting ||
             refund ||
             old?.occurrence != null ||
+            matched ||
             old?.legacyPage != null ||
             old?.direction == Direction.REFUND
     val f = newDraft { b.initialEntry(kind, reference, key, s.day) }
@@ -240,7 +242,10 @@ internal fun GlassPage.entryEditorScreen() {
     val transfer = direction == Direction.TRANSFER
     val incoming = direction == Direction.INCOME
     val day = LocalDate.parse(f["date"])
-    val choices = b.accounts.filter { !it.hidden || reference?.involves(it.id) == true }
+    val choices =
+        b.accounts.filter {
+            (!matched || it.currency == "CNY") && (!it.hidden || reference?.involves(it.id) == true)
+        }
     val from = choices.find { it.id == f["account"] } ?: return unavailable("所选账户已停用，请放弃草稿后重新选择。")
     val targets = choices.filterNot { it.id == from.id }
     val target = targets.find { it.id == f["to"] } ?: targets.firstOrNull()
@@ -304,7 +309,7 @@ internal fun GlassPage.entryEditorScreen() {
             }
         }
         dateLine(if (incoming && f.flag("pending")) "预计到账日" else "日期", f["date"]) { f["date"] = it }
-        if (incoming && old?.occurrence == null && !posting) {
+        if (incoming && old?.occurrence == null && !posting && !matched) {
             toggle("已到账", !f.flag("pending"), if (f.flag("pending")) "确认后计入余额和收支" else "") {
                 f["pending"] = (!it).toString()
             }
@@ -320,7 +325,7 @@ internal fun GlassPage.entryEditorScreen() {
     }
     group {
         input("备注", f["note"], "选填", "note") { f["note"] = it }
-        if (!transfer && old?.occurrence == null) {
+        if (!transfer && old?.occurrence == null && !matched) {
             val currencies = listOf("" to "与账户相同") + codes.filter { it.first != from.currency }
             picker("交易原币", f["original"], currencies) {
                 if (it != f["original"]) f.patch("original" to it, "originalAmount" to "")

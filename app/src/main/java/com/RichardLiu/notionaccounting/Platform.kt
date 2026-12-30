@@ -24,7 +24,8 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
-internal class CredentialStore private constructor(
+internal class CredentialStore
+private constructor(
     context: Context,
     file: String,
     private val alias: String,
@@ -83,6 +84,7 @@ internal open class MobileModel(
     application: Application,
     store: Store,
     private val display: SharedPreferences? = null,
+    notionClient: ((String) -> accounting.sync.Notion)? = null,
 ) : AndroidViewModel(application), MobileHost, LegacyBackupHost {
     constructor(
         application: Application
@@ -145,7 +147,7 @@ internal open class MobileModel(
     var paymentSettingsError by mutableStateOf("")
     var pendingFile: String? = null
     var pendingAlerts = emptyList<Reminder>()
-    val session = LedgerSession(this, store)
+    val session = LedgerSession(this, store, notionClient)
     val presenter by lazy { GlassPresenter(this) }
 
     fun refreshPaymentStatus() {

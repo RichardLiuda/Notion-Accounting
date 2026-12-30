@@ -226,39 +226,9 @@ internal fun GlassPage.dateLine(
 ) {
     val selected = value.takeIf { it.isNotEmpty() }?.let { LocalDate.parse(it) }
     val display = selected?.let { "${it.year}年${it.chineseDay()}" } ?: optional ?: "选择日期"
-    val expanded = state["openDate"] == title
     line(title, display, icon = "Calendar", tone = "blue") {
-        if (expanded) state.remove("openDate")
-        else {
-            state["openDate"] = title
-            state["dateMonth"] = (selected ?: s.day).monthStart().toString()
-        }
+        pickDay(title, selected, optional, change)
     }
-    if (!expanded) return
-    val month = state["dateMonth"]?.let { LocalDate.parse(it) } ?: s.day.monthStart()
-    fun choose(day: LocalDate?) {
-        state.remove("openDate")
-        change(day?.toString().orEmpty())
-    }
-    picker("年", month.year.toString(), (1900..2200).map { it.toString() to "${it}年" }) {
-        state["dateMonth"] = LocalDate(it.toInt(), month.month, 1).toString()
-    }
-    picker("月", month.month.number.toString(), (1..12).map { it.toString() to "${it}月" }) {
-        state["dateMonth"] = LocalDate(month.year, it.toInt(), 1).toString()
-    }
-    segment(listOf("上月", "昨天", "今天", "下月"), -1) { index ->
-        when (index) {
-            0,
-            3 -> {
-                val next = month.monthShift(if (index == 0) -1 else 1)
-                if (next.year in 1900..2200) state["dateMonth"] = next.toString()
-            }
-            1 -> choose(s.day.shift(-1))
-            2 -> choose(s.day)
-        }
-    }
-    dayGrid(month, selected) { choose(it) }
-    if (optional != null) line(optional, plain = true) { choose(null) }
 }
 
 internal fun GlassPage.dayGrid(

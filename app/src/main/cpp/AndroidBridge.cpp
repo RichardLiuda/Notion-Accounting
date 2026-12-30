@@ -319,19 +319,30 @@ JNIEXPORT void JNICALL BRIDGE(update)(JNIEnv *env, jobject, jlong handle, jobjec
         page.highContrast = contrast;
         page.scale = std::clamp(double(font), 0.85, 2.5);
         page.rows.reserve(n - 1);
+        std::vector<Page> covered;
         for (int i = 0; i < n; ++i) {
             auto input = static_cast<jobjectArray>(env->GetObjectArrayElement(rows, i));
-            if (i == 0)
-                page.header = readRow(env, input);
-            else
-                page.rows.emplace_back(readRow(env, input));
+            auto row = readRow(env, input);
             env->DeleteLocalRef(input);
+            if (i == 0 || row.kind == "page") {
+                if (i > 0) {
+                    covered.push_back(std::move(page));
+                    page = Page{};
+                    page.dark = dark;
+                    page.reduceMotion = reduce;
+                    page.highContrast = contrast;
+                    page.scale = std::clamp(double(font), 0.85, 2.5);
+                }
+                page.header = std::move(row);
+            } else {
+                page.rows.emplace_back(std::move(row));
+            }
         }
         if (s.dark != page.dark) {
             s.dark = page.dark;
             s.environment();
         }
-        s.ledger->update(std::move(page));
+        s.ledger->update(std::move(page), std::move(covered));
         s.callbacks->notify(s.callbacks->schedule);
     });
 }

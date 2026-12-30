@@ -255,9 +255,10 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
     }
     // Keep the preview's list and its SaveableStateProvider alive as they move from the
     // background into AnimatedContent. A second mount in the same frame loses scroll state.
-    val renderPage by rememberUpdatedState<@Composable (Destination) -> Unit> { item ->
-        layers.SaveableStateProvider(item.route) { ClientScreen(item) }
-    }
+    val renderPage by
+        rememberUpdatedState<@Composable (Destination) -> Unit> { item ->
+            layers.SaveableStateProvider(item.route) { ClientScreen(item) }
+        }
     val pageLayer = remember { movableContentOf<Destination> { item -> renderPage(item) } }
 
     @Composable
@@ -400,7 +401,14 @@ internal fun CompatibilityNavigation(vm: MobileModel) {
                     bounds.focusRequester(start).focusable()
                 } else bounds
             Box(content) {
-                LedgerContent(sheet.route, messages = active != null)
+                CompositionLocalProvider(
+                    LocalSheetBack provides
+                        { enabled, leave ->
+                            BackHandler(enabled = enabled, onBack = leave)
+                        }
+                ) {
+                    LedgerContent(sheet.route, messages = active != null)
+                }
             }
         }
     }

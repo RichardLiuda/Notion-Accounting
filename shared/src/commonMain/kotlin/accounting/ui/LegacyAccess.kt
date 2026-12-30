@@ -81,8 +81,11 @@ internal fun LegacySource.choice() = Source(source, title.ifBlank { "旧交易�
 /** Group the pending rows before the user chooses a direction. Never batch two sources together. */
 val LedgerSession.legacySources: List<LegacySource>
     get() {
+        val link = legacyLink ?: previousNotion.saved
         val metadata =
-            (legacyLink ?: previousNotion.saved)?.sources.orEmpty().associateBy { it.source }
+            (link?.sources.orEmpty() + link?.original?.otherSources.orEmpty()).associateBy {
+                it.source
+            }
         return current.legacy
             .map { it.source }
             .distinct()

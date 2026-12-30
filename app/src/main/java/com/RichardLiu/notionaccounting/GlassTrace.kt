@@ -54,6 +54,7 @@ internal class GlassTrace {
                 "connect",
                 "legacyReview",
                 "resolve",
+                "originalConflict",
                 "claim",
             )
 
@@ -297,7 +298,8 @@ internal class GlassTrace {
                     "measured=${m[7]} reused=${m[8]} mount=${m[9]} unmount=${m[10]} cachedGroups=${m[11]} " +
                     "backdrop=${m[12]} bindUs=${m[13]} mountUs=${m[14]} unmountUs=${m[15]} " +
                     "geometryUs=${us(ticked,geometry)} nodesUs=${us(geometry,now)} " +
-                    "nodes=$targets ongoing=$ongoing responding=$responding " + renderStats(m),
+                    "nodes=$targets ongoing=$ongoing responding=$responding " +
+                    renderStats(m),
             )
         }
         if (tracing && (!ongoing || now - visit.start > 2_000_000_000L))

@@ -368,10 +368,16 @@ internal class GlassBridge(
                 presentedDestination = model.modal ?: model.stack.lastOrNull()
                 reducedMotion = reduced
                 pendingAmountKey =
-                    if (current.route == "quick" && !current.overlayVisible && model.session.quick.focusAmount)
-                        current.rows.firstOrNull {
-                            it[0] == "input" && "amount" in it[7] && it[1] in current.inputs
-                        }?.get(1)
+                    if (
+                        current.route == "quick" &&
+                            !current.overlayVisible &&
+                            model.session.quick.focusAmount
+                    )
+                        current.rows
+                            .firstOrNull {
+                                it[0] == "input" && "amount" in it[7] && it[1] in current.inputs
+                            }
+                            ?.get(1)
                     else null
                 if (pendingAmountKey != null) host.scheduleFrame()
                 updateBack()
@@ -406,11 +412,12 @@ internal class GlassBridge(
                         if (reduced) View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
                         else View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
                 }
+                val packet = if (sent == null) presenter.restoreFrames(rows) else rows
                 sent = next
                 val queued = System.nanoTime()
                 loop.submit {
                     val startedAt = System.nanoTime()
-                    update(it, rows, next.dark, fontScale, reduced, contrast)
+                    update(it, packet, next.dark, fontScale, reduced, contrast)
                     renderSurface = surfaceId
                     trace.applied(visit, queued, startedAt)
                 }
@@ -454,12 +461,17 @@ internal class GlassBridge(
         val history = pageBack && model.modal == null && model.stack.isNotEmpty()
         // Pickers can be a real sheet or a nested sheet page. The renderer knows whether the
         // anchor instead resolved to a compact menu. Never preview through a confirmation.
-        val picker = plain && current.overlayVisible && !current.commandMenu && current.alertRow() == null
+        val picker =
+            plain && current.overlayVisible && !current.commandMenu && current.alertRow() == null
         return GlassBack.Layer(
             current.surfaceId,
             editor.key,
-            !reducedMotion && (history || pageBack && model.modal != null || picker),
-            history || current.commandMenu,
+            !reducedMotion &&
+                (history ||
+                    pageBack && model.modal != null ||
+                    picker ||
+                    current.nested && plain && !current.overlayVisible),
+            history || current.commandMenu || current.nested && plain && current.alertRow() == null,
         )
     }
 
@@ -663,9 +675,14 @@ internal class GlassBridge(
                 // A shortcut can arrive before the window has focus or the first
                 // page has been laid out. Never guess the text field's pixels.
                 if (
-                    request != null && request == pendingAmountKey &&
-                        geometry != null && geometry.size >= 4 && geometry[2] > 0 && geometry[3] > 0 &&
-                        container.hasWindowFocus() && model.session.quick.focusAmount
+                    request != null &&
+                        request == pendingAmountKey &&
+                        geometry != null &&
+                        geometry.size >= 4 &&
+                        geometry[2] > 0 &&
+                        geometry[3] > 0 &&
+                        container.hasWindowFocus() &&
+                        model.session.quick.focusAmount
                 ) {
                     val p = page
                     val row = p?.rows?.firstOrNull { it[1] == request }

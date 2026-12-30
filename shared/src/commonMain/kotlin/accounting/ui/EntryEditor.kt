@@ -109,14 +109,19 @@ fun EntryEditor(route: String) {
     val refund = kind == "refund"
     val posting = kind == "post"
     val old = reference?.takeUnless { refund }
+    val matched = old != null && b.documents[old.id]?.original != null
     val totalRefunded =
         if (refund) b.entries.filter { it.refundOf == key }.sumOf { it.minor } else 0L
-    val choices = b.accounts.filter { !it.hidden || reference?.involves(it.id) == true }
+    val choices =
+        b.accounts.filter {
+            (!matched || it.currency == "CNY") && (!it.hidden || reference?.involves(it.id) == true)
+        }
     val dirs = listOf(Direction.INCOME, Direction.EXPENSE, Direction.TRANSFER)
     val fixed =
         posting ||
             refund ||
             old?.occurrence != null ||
+            matched ||
             old?.legacyPage != null ||
             old?.direction == Direction.REFUND
     fun preferred(dir: Direction): Entry? =
@@ -352,7 +357,7 @@ fun EntryEditor(route: String) {
             DateLine(if (incoming && f.flag("pending")) "预计到账日" else "日期", f["date"]) {
                 f["date"] = it
             }
-            if (incoming && old?.occurrence == null && !posting) {
+            if (incoming && old?.occurrence == null && !posting && !matched) {
                 Rule()
                 SwitchLine("已到账", !f.flag("pending"), if (f.flag("pending")) "确认后计入余额和收支" else "") {
                     f["pending"] = (!it).toString()
@@ -411,7 +416,7 @@ fun EntryEditor(route: String) {
         Gap()
         Panel {
             Input("备注", f["note"], "选填") { f["note"] = it }
-            if (!transfer && old?.occurrence == null) {
+            if (!transfer && old?.occurrence == null && !matched) {
                 Rule()
                 Picker("交易原币", f["original"], codes.filter { it.first != src.currency }, "与账户相同") {
                     f["original"] = it

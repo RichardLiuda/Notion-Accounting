@@ -13,6 +13,7 @@ internal fun GlassPage.reviewScreen() {
         return
     }
     if (form.selectionChanged) {
+        step("核对流水") { form.select(null) }
         hint("这笔旧账已变化，请重新选择记录。")
         action("返回核对列表") { form.select(null) }
         return
@@ -36,15 +37,17 @@ internal fun GlassPage.reviewScreen() {
             picker(
                 "账户与币种",
                 form.account.id,
-                s.current.activeAccounts.choices(),
+                form.accounts.choices(),
                 form::selectAccount,
             )
-            picker(
-                "收支方向",
-                form.direction?.label.orEmpty(),
-                listOf("支出", "收入").options(),
-                form::selectDirection,
-            )
+            if (form.syncingSource) line("收支方向", form.direction?.label.orEmpty())
+            else
+                picker(
+                    "收支方向",
+                    form.direction?.label.orEmpty(),
+                    listOf("支出", "收入").options(),
+                    form::selectDirection,
+                )
         }
         if (batch.ready.isNotEmpty() && batch.issues.isNotEmpty())
             segment(form.counts, if (issues) 1 else 0) { form.showIssues(it == 1) }
@@ -65,19 +68,13 @@ internal fun GlassPage.reviewScreen() {
             group {
                 slice.forEach { row ->
                     line(row.caption, form.price(row), form.subtitle(row)) {
-                        state.remove("openDate")
                         form.select(row)
                     }
                 }
             }
         }
     } else {
-        fun returnToList() {
-            state.remove("openDate")
-            form.select(null)
-        }
-        onBack(::returnToList)
-        line("返回核对列表", source.title, icon = "Left", action = ::returnToList)
+        step("核对流水") { form.select(null) }
         section("${single.caption} · ${single.day ?: "缺少日期"}")
         group {
             line("原始金额", form.price(single), single.problems(form.account.currency))
@@ -85,12 +82,14 @@ internal fun GlassPage.reviewScreen() {
                 input("核实金额", form.amount, form.priceHint, "decimal") { form.amount = it }
             dateLine("发生日期", form.displayedDate) { form.date = it }
             line("账户与币种", form.account.label)
-            picker(
-                "收支方向",
-                form.direction?.label.orEmpty(),
-                listOf("支出", "收入").options(),
-                form::selectDirection,
-            )
+            if (form.syncingSource) line("收支方向", form.direction?.label.orEmpty())
+            else
+                picker(
+                    "收支方向",
+                    form.direction?.label.orEmpty(),
+                    listOf("支出", "收入").options(),
+                    form::selectDirection,
+                )
         }
         hint(form.correctionHint)
     }

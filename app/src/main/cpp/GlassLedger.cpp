@@ -403,6 +403,24 @@ class Body final : public View, public ScrollViewDelegate {
                 scrollRows.push_back(r);
         }
         if (rows_ != scrollRows) {
+            // The selector itself owns its moving lens. Move only the
+            // corresponding form sections, never individual typed characters.
+            if (settled_ && !reset && !changedRoute && !page.reduceMotion && !isOverlay(page.header)) {
+                const auto count = std::min(rows_.size(), scrollRows.size());
+                for (size_t i = 0; i < count; ++i) {
+                    const auto &before = rows_[i];
+                    const auto &after = scrollRows[i];
+                    if (before.kind == "segment" && before.key == after.key && after.kind == "segment" &&
+                        !after.has("dates") && before.index() >= 0 && after.index() >= 0 &&
+                        before.index() != after.index()) {
+                        movingAfter_ = after.key;
+                        slide_ = before.index() < after.index() ? 1 : -1;
+                        break;
+                    }
+                }
+            } else {
+                movingAfter_.clear();
+            }
             rows_ = std::move(scrollRows);
             needsMeasure_ = true;
         }
@@ -715,6 +733,33 @@ class Body final : public View, public ScrollViewDelegate {
         mountedBegin_ = start;
         mountedEnd_ = stop;
         rebindVisible_ = false;
+        if (!movingAfter_.empty()) {
+            bool following = false;
+            std::vector<ViewPtr> sections;
+            for (size_t i = 0; i < stop; ++i) {
+                auto &group = groups_[i];
+                if (following && i >= start && group.surface.outer)
+                    sections.push_back(group.surface.outer);
+                if (group.rows.front().key == movingAfter_)
+                    following = true;
+            }
+            movingAfter_.clear();
+            if (!sections.empty()) {
+                const auto rtl = effectiveUserInterfaceLayoutDirection() ==
+                                 UserInterfaceLayoutDirection::RightToLeft;
+                const double delta = (rtl ? -1 : 1) * slide_ * 26;
+                for (const auto &section : sections) {
+                    section->setTransform(ipr::Transform3D::translation(delta, 0));
+                    section->setAlpha(.18);
+                }
+                View::animate(.24, [sections = std::move(sections)] {
+                    for (const auto &section : sections) {
+                        section->setTransform({});
+                        section->setAlpha(1);
+                    }
+                });
+            }
+        }
     }
 
     void plan(double w, double scrollWidth) {
@@ -811,6 +856,8 @@ class Body final : public View, public ScrollViewDelegate {
 
     Style style_;
     std::string route_, focus_;
+    std::string movingAfter_;
+    int slide_ = 0;
     int tab_ = -1;
     bool layingOut_ = false, fillTabs_ = false, needsMeasure_ = true, reveal_ = false;
     std::optional<double> restoreOffset_;
@@ -1059,7 +1106,7 @@ class GlassLedger::State final : public NavigationControllerDelegate,
             expected = count;
             // One history selection makes one model change, even when it
             // skips several pages. Sheet dismissal remains a single back.
-            emitBack(&nav == main.get() && popped > 1 ? std::to_string(popped) : "");
+            emitBack(popped > 1 ? std::to_string(popped) : "");
         }
     }
 
@@ -1302,7 +1349,8 @@ class GlassLedger::State final : public NavigationControllerDelegate,
         const bool animated = !pending->reduceMotion;
         // Drafts can be dragged, but the presentation delegate vetoes dismissal
         // until the user chooses. Nested pickers and writes stay pinned.
-        const bool guarded = header.has("saving") || (modal && overlay);
+        const bool nested = modal && header.has("nested");
+        const bool guarded = header.has("saving") || nested || (modal && overlay);
         if (sheet && !wantsSheet) {
             dismissing = true;
             sheet->dismiss(animated);
@@ -1341,14 +1389,27 @@ class GlassLedger::State final : public NavigationControllerDelegate,
         if (!sheet && wantsSheet) {
             sheet = makeNavigation(false);
             sheetDepth = 0;
-            // Recreation can start on a picker without a live editor under it.
-            // Keep it as the sheet's root until the editor actually appears.
-            standaloneOverlay = overlay;
+            const int levels = int(nested) + int(modal && overlay);
+            const bool restore = levels > 0 && int(covered.size()) == levels &&
+                                 (header.key == covered.back().header.key ||
+                                  header.key == covered.back().header.key + "/overlay");
+            standaloneOverlay = overlay && !nested && !restore;
             sheet->setModalInPresentation(guarded);
             sheet->setModalPresentationStyle(PresentationStyle::PageSheet);
             // Inset the entire stack so the title, glass and hit areas move together.
             sheet->setAdditionalSafeAreaInsets({12, 0, 0, 0});
-            current()->bind(*pending, false, true);
+            if (nested || restore) {
+                auto stack = sheet->viewControllers();
+                sheetDepth = levels;
+                for (int i = 0; i < levels; ++i) {
+                    if (restore)
+                        std::static_pointer_cast<Screen>(stack.back())->bind(covered[i], false, i == 0);
+                    stack.push_back(Screen::create(glyphs, send));
+                }
+                sheet->setViewControllers(std::move(stack), false);
+            }
+            covered.clear();
+            current()->bind(*pending, false, sheetDepth == 0);
             if (auto presentation = sheet->sheetPresentationController()) {
                 presentation->setDelegate(shared_from_this());
                 // A single-height editor closes with the real navigation item or a swipe.
@@ -1364,7 +1425,7 @@ class GlassLedger::State final : public NavigationControllerDelegate,
         auto &expected = wantsSheet ? sheetDepth : mainDepth;
         if (!overlay)
             standaloneOverlay = false;
-        const int next = wantsSheet ? (modal && overlay && !standaloneOverlay ? 1 : 0) : depth(header);
+        const int next = wantsSheet ? int(nested) + int(modal && overlay && !standaloneOverlay) : depth(header);
         if (sheet && sheet->isModalInPresentation() != guarded) {
             sheet->setModalInPresentation(guarded);
             if (auto presentation = sheet->sheetPresentationController())
@@ -1415,6 +1476,7 @@ class GlassLedger::State final : public NavigationControllerDelegate,
     bool motionAllowed = true;
     std::unique_ptr<ChoiceMenu> menu;
     std::optional<Page> pending;
+    std::vector<Page> covered;
     int mainDepth = 0, sheetDepth = 0;
     bool dismissing = false, standaloneOverlay = false;
 };
@@ -1431,7 +1493,13 @@ std::shared_ptr<uiui::ViewController> GlassLedger::root() {
     return state_->main;
 }
 
-void GlassLedger::update(Page page) {
+void GlassLedger::update(Page page, std::vector<Page> covered) {
+    if (!state_->sheet && page.header.has("modal")) {
+        if (!covered.empty())
+            state_->covered = std::move(covered);
+    } else {
+        state_->covered.clear();
+    }
     state_->requestedAlert.reset();
     state_->motionAllowed = !page.reduceMotion;
     if (!page.rows.empty() && page.rows.back().kind == "alert") {

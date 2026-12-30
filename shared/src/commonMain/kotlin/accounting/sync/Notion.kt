@@ -61,6 +61,7 @@ data class LegacyLink(
     val title: String = "",
     val suggested: Direction? = null,
     val additional: List<LegacySource> = emptyList(),
+    val original: OriginalOptions? = null,
 ) {
     val sources: List<LegacySource>
         get() = listOf(LegacySource(source, fields, title, suggested)) + additional
@@ -137,8 +138,7 @@ class Notion(
             )
                 throw ConnectionError("此连接已被 Notion 限制，请检查连接状态", true, status)
             if (
-                attempt < 3 &&
-                    (status in listOf(429, 529) || safe && status in listOf(500, 502, 503, 504))
+                attempt < 3 && (status == 429 || safe && status in listOf(500, 502, 503, 504, 529))
             ) {
                 val wait = maxOf(seconds ?: 1L, 1L shl attempt)
                 if (wait > 90)
@@ -352,8 +352,11 @@ class Notion(
                     (target.str("data_source_id") ?: target.str("database_id"))?.let { label to it }
                 }
                 .toMap()
+        // A read-only refresh after pausing must not forget a renamed sync column.
+        // Its ID is revalidated against the schema before allowing writes again.
+        val ids = fields.ids + saved.filterKeys { it == ORIGINAL_KEY }
         return LegacyPreview(
-            LegacyLink(source, fields.ids, candidate.title, candidate.suggested ?: suggested),
+            LegacyLink(source, ids, candidate.title, candidate.suggested ?: suggested),
             pages(source, details).map { legacyPage(it, source, details) },
             relations,
         )

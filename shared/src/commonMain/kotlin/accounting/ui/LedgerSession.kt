@@ -13,7 +13,11 @@ import kotlinx.serialization.encodeToString
 private const val MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 
 @Stable
-class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStorage {
+class LedgerSession(
+    val host: MobileHost,
+    internal val store: Store,
+    internal val notionClient: ((String) -> Notion)? = null,
+) : SyncStorage {
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val http by lazy { networkClient() }
     private val lock = Mutex()
@@ -67,6 +71,14 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
 
     var legacyLink by mutableStateOf<LegacyLink?>(null)
         internal set
+
+    val originalMode
+        get() = !demo && legacyLink?.original != null
+
+    val originalQueue by derivedStateOf {
+        val link = legacyLink
+        if (originalMode && link != null) book?.originalQueue(link) else null
+    }
 
     var previousNotion by mutableStateOf(PreviousNotion())
         private set
@@ -154,7 +166,7 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         pendingReminder?.let { openReminder(it) }
         if (!demo) {
             updateAlerts()
-            if (connection != null && !busy) enqueueSync()
+            if ((connection != null || originalMode) && !busy) enqueueSync()
         }
     }
 
@@ -232,6 +244,13 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         val next = withContext(Dispatchers.Default) { change(old) }
         if (old !== next) {
             if (!sandboxMode) {
+                legacyLink?.original?.let { config ->
+                    require(
+                        next.activeAccounts.any { it.id == config.account && it.currency == "CNY" }
+                    ) {
+                        "这是原库同步接收账户，请先暂停同步再停用或更改币种"
+                    }
+                }
                 withContext(Dispatchers.Default) { store.write(old, next) }
                 persisted = next
                 day = today(next.settings.zone)
@@ -277,7 +296,7 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
     }
 
     internal fun enqueueSync() {
-        if (demo || connection == null) return
+        if (demo || connection == null && !originalMode) return
         syncJob?.cancel()
         syncJob = scope.launch {
             delay(1700)
@@ -330,7 +349,7 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
     // Only the pending raw copies may change. Missing pages are never treated as
     // deletions, and reviewed entries get a new revision only through importLegacy.
     internal suspend fun refreshLegacy(expected: LegacyLink, batch: LegacyPreview) = lock.withLock {
-        require(!demo && legacyLink == expected) { "旧库连接已变更，请重新检查" }
+        require(!demo && !originalMode && legacyLink == expected) { "旧库连接已变更，请重新检查" }
         val old = current
         val next = withContext(Dispatchers.Default) { old.edit(*batch.rows.toTypedArray()) }
         // Preserve an inaccessible source so a future manual retry can pick it up.
@@ -353,7 +372,9 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         token: String,
         expected: LegacyLink? = null,
     ) = lock.withLock {
-        require(!demo && legacyLink == expected) { "旧库连接已变更，请重新检查" }
+        require(!demo && !originalMode && legacyLink == expected && preview.link.original == null) {
+            "旧库连接已变更，请重新检查"
+        }
         val old = current
         val next = withContext(Dispatchers.Default) { old.edit(*preview.rows.toTypedArray()) }
         val option = Preference("legacy", format.encodeToString(preview.link))
@@ -374,6 +395,36 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         }
     }
 
+    /** Persist the preview, page bindings and opt-in as one transaction. Never rewrite the key. */
+    internal suspend fun commitOriginal(
+        expected: LegacyLink,
+        next: LegacyLink,
+        preview: OriginalPreview? = null,
+    ) = lock.withLock {
+        require(!demo && connection == null && legacyLink == expected) { "连接已变更，请重新检查" }
+        require(
+            if (preview != null) preview.expected === current && preview.expectedLink == expected
+            else expected.original != null
+        ) {
+            "账本已变更，请重新预览"
+        }
+        val old = current
+        val updated = preview?.merge?.book ?: old
+        withContext(NonCancellable) {
+            withContext(Dispatchers.Default) {
+                store.write(
+                    old,
+                    updated,
+                    options = listOf(Preference("legacy", format.encodeToString(next))),
+                )
+            }
+            persisted = updated
+            legacyLink = next
+            checkPrevious()
+            if (old !== updated) updateAlerts()
+        }
+    }
+
     suspend fun replaceBook(
         next: Book,
         link: Connection? = null,
@@ -381,6 +432,7 @@ class LedgerSession(val host: MobileHost, internal val store: Store) : SyncStora
         token: String? = null,
     ) = lock.withLock {
         require(!demo && expected === current) { "账本已更新，请重新预览" }
+        require(link == null || !originalMode) { "请先暂停原库双向同步" }
         val old = current
         val same = old.settings.bookId == next.settings.bookId && link != null
         val options =

@@ -898,11 +898,26 @@ class LedgerFlowTest {
         event("", "segment", "1")
         assertTrue(has("待处理 · 10 笔"))
         assertFalse(has("导入 1959 笔支出"))
+        main { presenter.frame(presenter.render()) }
         tap("待核金额")
+        main { presenter.frame(presenter.render()) }
+        tap("发生日期")
+        main {
+            val page = presenter.render()
+            val frames = presenter.restoreFrames(presenter.frame(page))
+            assertEquals(
+                listOf("旧账核对", "核对流水", "发生日期"),
+                frames.filter { it[0] == "page" }.map { it[2] },
+            )
+            assertTrue(page.nested && page.overlayVisible)
+        }
+        back()
+        assertTrue(has("核实金额"))
         tap("收支方向")
         tap("收入")
         field("核实金额", "3.25")
-        tap("返回核对列表")
+        assertTrue(main { presenter.render().nested })
+        back()
         event("", "segment", "0")
         tap("导入 1959 笔支出")
         assertEquals(1959, snapshot().entries.size)
@@ -981,10 +996,14 @@ class LedgerFlowTest {
         tap("Notion 同步")
         tap("只读接入旧库")
         val before = main { presenter.render().inputs.toMap() }
+        main { presenter.frame(presenter.render()) }
         previewV1()
         main {
             val page = presenter.render()
             assertTrue(page.inputs.isEmpty())
+            val frames = presenter.restoreFrames(presenter.frame(page))
+            assertEquals(2, frames.count { it[0] == "page" })
+            assertTrue(frames.none { row -> row.any { oldToken in it } })
             assertEquals(
                 listOf("连接令牌" to "已找到", "交易库" to "已找到", "周度总结" to "未找到", "月度总结" to "已找到"),
                 page.rows.filter { it[0] == "line" }.map { it[2] to it[3] },
@@ -1061,16 +1080,17 @@ class LedgerFlowTest {
         tap("添加周期收入")
         field("每期预计金额", "300")
         tap("开始日")
-        tap("年")
-        tap("2024年")
-        tap("月")
-        tap("1月")
-        main {
+        fun choose(input: String) = main {
             val page = presenter.render()
-            val week = page.rows.single { it[0] == "calendar" && "31" in it.drop(9) }
-            val column = week.drop(9).indexOf("31")
-            page.events.getValue(week[1])(column.toString())
+            val calendar = page.rows.single { it[0] == "dateRange" }
+            assertTrue(page.overlayVisible && "single" in calendar[7])
+            page.events.getValue(calendar[1])(input)
         }
+        choose("toggle")
+        choose("year:2024")
+        choose("month:1")
+        tap("选择日期")
+        choose("day:2024-01-31")
         back()
         tap("保留草稿")
         assertTrue(snapshot().plans.isEmpty())
@@ -1141,9 +1161,10 @@ class LedgerFlowTest {
                 original.interrupt(drafts)
                 assertNull(CredentialStore(app).get(slot))
                 val saved = requireNotNull(sealed.get(slot))
-                val restored = TileEntry(session, {}, TileDraftStore(app, slot)) {
-                    fail("Restoring must not post a transaction")
-                }
+                val restored =
+                    TileEntry(session, {}, TileDraftStore(app, slot)) {
+                        fail("Restoring must not post a transaction")
+                    }
                 assertTrue(restored.title.contains("已恢复"))
                 assertFalse(restored.form.expense)
                 assertEquals(original.form.category, restored.form.category)
@@ -1155,7 +1176,9 @@ class LedgerFlowTest {
                 restored.interrupt(drafts)
                 assertTrue(drafts.restore(session, QuickCapture(session)))
                 for (field in listOf("book", "currency", "account", "category")) {
-                    assertTrue(sealed.save(slot, JSONObject(saved).put(field, "missing").toString()))
+                    assertTrue(
+                        sealed.save(slot, JSONObject(saved).put(field, "missing").toString())
+                    )
                     val blank = QuickCapture(session)
                     assertFalse(drafts.restore(session, blank))
                     assertEquals("", blank.amount)

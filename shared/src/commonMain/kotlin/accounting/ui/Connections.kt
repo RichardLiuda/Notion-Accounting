@@ -39,9 +39,11 @@ fun LedgerSession.network(
     }
 }
 
-fun LedgerSession.client(token: String) = Notion(http, token.trim()) { progress = it }
+fun LedgerSession.client(token: String) =
+    notionClient?.invoke(token.trim()) ?: Notion(http, token.trim()) { progress = it }
 
 suspend fun LedgerSession.connect(snapshot: Snapshot, token: String, replace: Boolean) {
+    require(!originalMode) { "请先暂停原库双向同步" }
     val before = current
     val (b, link) = withContext(Dispatchers.Default) { snapshot.join(before, replace) }
     replaceBook(b, link, expected = before, token = token.trim())
@@ -56,12 +58,13 @@ fun LedgerSession.disconnect(legacy: Boolean = false) {
 }
 
 fun LedgerSession.sync(full: Boolean = false) {
-    if (connection == null && (!full || legacyLink == null)) return
+    if (connection == null && !originalMode && (!full || legacyLink == null)) return
     network("正在同步", silent = !full) {
         synchronize(full, ::client)
         if (full)
             notifyUser(
                 when {
+                    originalMode -> originalSummary()
                     connection == null -> "旧库已读取，${current.legacy.size} 笔待核对"
                     current.conflictCount != 0 || current.unsent != 0 -> "已核对远端，仍有待处理的记录"
                     current.legacy.isNotEmpty() -> "已同步，${current.legacy.size} 笔旧账待核对"
@@ -77,6 +80,35 @@ fun LedgerSession.sync(full: Boolean = false) {
  */
 internal suspend fun LedgerSession.synchronize(full: Boolean, open: (String) -> Notion) {
     require(!demo) { "请先退出示例账本" }
+    val original = legacyLink
+    if (original?.original != null) {
+        require(connection == null) { "请先断开新版模板连接" }
+        val api = open(originalToken())
+        val bookId = current.settings.bookId
+        val session = this
+        // Decode and reconcile pages off the UI thread. Publish a fully committed book and
+        // update platform alerts on the UI thread, even if a window closed during the request.
+        val writer =
+            object : SyncStorage {
+                override suspend fun apply(change: (Book) -> Book) =
+                    withContext(Dispatchers.Main.immediate) {
+                        session.apply {
+                            require(
+                                legacyLink == original && it.settings.bookId == bookId && !demo
+                            ) {
+                                "账本或原库连接已切换，已停止同步"
+                            }
+                            change(it)
+                        }
+                    }
+            }
+        val result =
+            withContext(Dispatchers.Default) {
+                OriginalSynchronizer(api, writer) { progress = it }.sync(original, full)
+            }
+        commitOriginal(original, result)
+        return
+    }
     val problems = mutableListOf<String>()
     suspend fun attempt(name: String, action: suspend () -> Unit) {
         try {

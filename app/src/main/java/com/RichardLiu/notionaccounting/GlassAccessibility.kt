@@ -44,23 +44,25 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
                 val iso = target.removePrefix("day:")
                 val day = iso.takeLast(2).toIntOrNull() ?: return null
                 buildList {
-                    add(row[2] + day + "日")
-                    if (iso == row[4]) add("今天")
-                    if (iso == row[12]) add("开始日")
-                    if (iso == row[13]) add("结束日")
-                    if (iso > row[12] && iso < row[13]) add("期间内")
-                }.joinToString("，")
+                        add(row[2] + day + "日")
+                        if (iso == row[4]) add("今天")
+                        if (iso == row[12]) add("开始日")
+                        if (iso == row[13]) add("结束日")
+                        if (iso > row[12] && iso < row[13]) add("期间内")
+                    }
+                    .joinToString("，")
             }
         }
     }
 
     private fun Item.wheel(): IntRange? =
         if (row?.first() != "dateRange") null
-        else when (value) {
-            "year" -> 1900..2200
-            "month" -> 1..12
-            else -> null
-        }
+        else
+            when (value) {
+                "year" -> 1900..2200
+                "month" -> 1..12
+                else -> null
+            }
 
     private fun Item.wheelValue(): Int =
         if (value == "year") requireNotNull(row)[3].take(4).toInt()
@@ -96,7 +98,8 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
                     key == "page" -> page.title
                     key == "back" && value == "submenu" -> "返回更多操作"
                     key == "back" ->
-                        if (page.model.modal != null || page.back != null) "关闭" else "返回"
+                        if (page.nested || page.model.modal != null && page.overlayVisible) "返回"
+                        else if (page.model.modal != null || page.back != null) "关闭" else "返回"
                     key == "tab" -> tabs.getOrNull(index).orEmpty()
                     row == null -> continue
                     row[0] == "balance" ->
@@ -124,7 +127,14 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
                 if (
                     key == "tab" ||
                         row?.first() in
-                            listOf("segment", "direction", "calendar", "period", "keypad", "dateRange")
+                            listOf(
+                                "segment",
+                                "direction",
+                                "calendar",
+                                "period",
+                                "keypad",
+                                "dateRange",
+                            )
                 )
                     value
                 else ""
@@ -230,7 +240,9 @@ internal class GlassAccessibility(private val view: View, private val bridge: Gl
             AccessibilityNodeInfo.ACTION_SCROLL_FORWARD,
             AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> {
                 val bounds = item.wheel() ?: return false
-                val next = item.wheelValue() + if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) 1 else -1
+                val next =
+                    item.wheelValue() +
+                        if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) 1 else -1
                 next in bounds && bridge.dispatch(item.key, "${item.value}:$next", item.bounds)
             }
             AccessibilityNodeInfo.ACTION_CLICK -> bridge.dispatch(item.key, item.value, item.bounds)

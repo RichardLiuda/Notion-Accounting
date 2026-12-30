@@ -201,6 +201,7 @@ data class Document(
     val remote: Version? = null,
     val remotePage: String? = null,
     val uncertainCreate: Boolean = false,
+    @SerialName("detailSync") val original: OriginalState? = null,
 ) {
     val id
         get() = current.item.id

@@ -16,15 +16,26 @@ class LegacyReviewForm(private val session: LedgerSession) {
     val source: LegacySource?
         get() = sources.find { it.source == chosen } ?: sources.firstOrNull()
 
-    private var accountId by mutableStateOf(book.activeAccounts.first().id)
+    val syncingSource
+        get() =
+            session.originalMode &&
+                session.legacyLink?.sources?.any { it.source == source?.source } == true
+
+    val accounts
+        get() = book.activeAccounts.filter { !syncingSource || it.currency == "CNY" }
+
+    private var accountId by
+        mutableStateOf(session.legacyLink?.original?.account ?: book.activeAccounts.first().id)
     val account
-        get() = book.activeAccounts.find { it.id == accountId } ?: book.activeAccounts.first()
+        get() = accounts.find { it.id == accountId } ?: accounts.first()
 
     private var customDirection by mutableStateOf<Direction?>(null)
     // A single exceptional income must never change the direction of the remaining batch.
     private var singleDirection by mutableStateOf<Direction?>(null)
     val direction
-        get() = singleDirection?.takeIf { single != null } ?: customDirection ?: source?.suggested
+        get() =
+            if (syncingSource) source?.suggested
+            else singleDirection?.takeIf { single != null } ?: customDirection ?: source?.suggested
 
     var tag by mutableStateOf("")
         private set
@@ -89,6 +100,7 @@ class LegacyReviewForm(private val session: LedgerSession) {
             when {
                 correctingAmount && amount.isNotBlank() && (editedMinor ?: 0L) <= 0L ->
                     "请输入大于零的金额，$priceHint"
+                syncingSource -> "确认后将按人民币已入账收支更新原页。未确认的异常记录不受影响。"
                 correctingAmount -> "请按实际金额填写。核实结果只记入新账本。"
                 else -> "按原金额的绝对值记入新账本，旧库保持原样。"
             }

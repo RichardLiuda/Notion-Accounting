@@ -3,7 +3,10 @@ package com.RichardLiu.notionaccounting
 import accounting.model.*
 import accounting.ui.categorySymbol
 import accounting.ui.choices
+import accounting.ui.entrySyncStatus
+import accounting.ui.needsOriginalChoice
 import accounting.ui.options
+import accounting.ui.originalSummary
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -141,7 +144,10 @@ internal fun GlassPage.ledgerScreen() {
     if (s.demo) {
         line("示例账本", "退出体验", icon = "Star", tone = "orange") { s.demoMode(false) }
     } else {
-        val issues = b.conflictCount + b.documents.values.count { it.uncertainCreate }
+        val issues =
+            b.conflictCount +
+                b.documents.values.count { it.uncertainCreate } +
+                (s.originalQueue?.attention ?: 0)
         if (issues > 0 || s.lastError.isNotBlank()) {
             line(
                 if (issues > 0) "$issues 条同步记录待核对" else "同步暂停",
@@ -210,7 +216,7 @@ internal fun GlassPage.ledgerScreen() {
             else -> {
                 hint("这个月还没有流水。离线也能记账。")
                 action("记一笔", icon = "Plus") { s.host.select(0) }
-                if (!s.demo && s.connection == null)
+                if (!s.demo && s.connection == null && !s.originalMode)
                     line("连接 Notion", icon = "Cloud") {
                         s.host.open("sync", "Notion 同步", false)
                     }
@@ -225,7 +231,9 @@ internal fun GlassPage.ledgerScreen() {
             display.grouped,
         )
     }
-    if (!s.demo && s.connection != null) {
+    if (s.originalMode) {
+        hint(if (s.busy) s.progress else s.originalSummary())
+    } else if (!s.demo && s.connection != null) {
         val unsent = if (s.busy) 0 else b.unsent
         hint(
             when {
@@ -367,6 +375,11 @@ internal fun GlassPage.entryScreen(id: String) {
     val doc = b.documents[id] ?: return unavailable()
     val entry = (doc.effective ?: doc.current.item) as? Entry ?: return unavailable()
     val from = b.accounts.find { it.id == entry.account } ?: return unavailable()
+    if (doc.needsOriginalChoice()) {
+        hint("本机和 Notion 对这笔流水有不同修改，选择前不会覆盖。", "orange")
+        action("核对版本") { s.host.open("originalConflict/$id", "选择流水版本", true) }
+        return
+    }
     if (doc.remote != null) {
         hint("两台设备对这笔流水有不同修改，请先核对版本。", "orange")
         action("核对版本") { s.host.open("resolve/$id", "处理冲突", true) }
@@ -379,13 +392,7 @@ internal fun GlassPage.entryScreen(id: String) {
             entry.pending -> "待到账"
             else -> "已入账"
         }
-    val saved =
-        when {
-            s.demo -> "仅示例"
-            s.connection == null -> "保存在本机"
-            doc.dirty -> "等待同步"
-            else -> "已同步"
-        }
+    val saved = s.entrySyncStatus(doc)
     val heading = if (entry.transfer) "转账" else "${entry.direction.label} · ${entry.category}"
     hero(
         heading,

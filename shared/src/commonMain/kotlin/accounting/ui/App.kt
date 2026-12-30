@@ -37,6 +37,7 @@ fun LedgerContent(
                     Pages.SETTINGS -> SettingsPage(settingsHeader)
                     "sync" -> SyncPage()
                     "connect" -> ConnectSheet(arg)
+                    "originalConflict" -> OriginalConflictSheet(arg)
                     "resolve" -> ResolveSheet(arg)
                     "claim" -> ClaimsSheet(arg)
                     "legacyReview" -> LegacyReview()

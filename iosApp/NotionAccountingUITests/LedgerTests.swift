@@ -7,13 +7,27 @@ final class LedgerTests: XCTestCase {
         continueAfterFailure = false
         app.launchEnvironment["UI_TEST_ACCOUNTING_DB"] = UUID().uuidString
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-        if name.contains("testAndroidBackup") {
+        let review = name.contains("testLegacyReview")
+        let useArchive = review || name.contains("testAndroidBackup")
+        if useArchive {
             let url = try XCTUnwrap(
                 Bundle(for: Self.self).url(forResource: "AndroidSample", withExtension: "json"))
-            app.launchEnvironment["UI_TEST_ARCHIVE"] = try String(contentsOf: url, encoding: .utf8)
+            var data = try Data(contentsOf: url)
+            if review {
+                var archive = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                var docs = try XCTUnwrap(archive["documents"] as? [[String: Any]])
+                let item = [
+                    "type": "legacy", "page": UUID().uuidString.lowercased(),
+                    "title": "待核零金额", "amount": "0", "tag": "日用", "day": "2026-01-10"
+                ]
+                docs.append(["current": ["item": item]])
+                archive["documents"] = docs
+                data = try JSONSerialization.data(withJSONObject: archive)
+            }
+            app.launchEnvironment["UI_TEST_ARCHIVE"] = String(decoding: data, as: UTF8.self)
         }
         app.launch()
-        if !name.contains("testAndroidBackup") {
+        if !useArchive {
             XCTAssertTrue(app.buttons["open-accounts"].waitForExistence(timeout: 20))
             expect("记一笔支出")
         }
@@ -199,6 +213,29 @@ final class LedgerTests: XCTestCase {
         tab("设置")
         tap("最近删除")
         expect("4,321.09 CNY")
+    }
+
+    func testLegacyReviewReturnsOneLevelWithoutPosting() {
+        expect("恢复预览")
+        tap("用此备份替换本机账本")
+        tap("替换")
+        XCTAssertTrue(item("恢复预览").waitForNonExistence(timeout: 10))
+        let pending = "旧账待核对 · 1 笔"
+        tap(pending)
+        for _ in 0..<2 {
+            expect("旧账核对")
+            let row = app.descendants(matching: .any).matching(
+                NSPredicate(format: "label CONTAINS %@", "待核零金额")
+            ).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            if !row.isHittable { app.swipeUp() }
+            row.tap()
+            expect("核对流水")
+            tap("返回核对列表")
+            XCTAssertTrue(item("核对流水").waitForNonExistence(timeout: 8))
+        }
+        tap("关闭")
+        expect(pending)
     }
 
     func testExampleNavigation() {

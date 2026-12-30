@@ -2,6 +2,9 @@ package com.RichardLiu.notionaccounting
 
 import accounting.model.Money
 import accounting.model.monthEnd
+import accounting.model.monthShift
+import accounting.model.monthStart
+import accounting.model.shift
 import accounting.model.weekStart
 import accounting.ui.LedgerSession
 import accounting.ui.Symbol
@@ -18,22 +21,31 @@ private val nextSurfaceId = AtomicLong()
 // Use the same mark on the quick-entry row and its moving selection. Distinct
 // income symbols keep adjacent salary, bonus and interest options recognizable.
 private fun categoryMark(tag: String): Pair<String, String> {
-    val icon = when (tag) {
-        "工资" -> Symbol.Wallet
-        "奖金" -> Symbol.Star
-        "投资收益" -> Symbol.Chart
-        "谷子" -> Symbol.Star
-        "其他" -> Symbol.Folder
-        else -> categorySymbol(tag)
-    }
-    val tone = when (icon) {
-        Symbol.Food, Symbol.Coin, Symbol.Star -> "orange"
-        Symbol.Wallet, Symbol.Chart, Symbol.Home -> "green"
-        Symbol.Gift, Symbol.Medical -> "red"
-        Symbol.Music, Symbol.Cup, Symbol.Note -> "violet"
-        Symbol.Folder -> "secondary"
-        else -> "blue"
-    }
+    val icon =
+        when (tag) {
+            "工资" -> Symbol.Wallet
+            "奖金" -> Symbol.Star
+            "投资收益" -> Symbol.Chart
+            "谷子" -> Symbol.Star
+            "其他" -> Symbol.Folder
+            else -> categorySymbol(tag)
+        }
+    val tone =
+        when (icon) {
+            Symbol.Food,
+            Symbol.Coin,
+            Symbol.Star -> "orange"
+            Symbol.Wallet,
+            Symbol.Chart,
+            Symbol.Home -> "green"
+            Symbol.Gift,
+            Symbol.Medical -> "red"
+            Symbol.Music,
+            Symbol.Cup,
+            Symbol.Note -> "violet"
+            Symbol.Folder -> "secondary"
+            else -> "blue"
+        }
     return icon.name to tone
 }
 
@@ -43,6 +55,10 @@ private fun categoryMark(tag: String): Pair<String, String> {
  */
 internal class GlassMemory {
     val surfaceId = nextSurfaceId.incrementAndGet()
+    var stepId: Long? = null
+    var leaveStep: (() -> Unit)? = null
+    // Display rows only, scoped to this live sheet. No field bindings, callbacks or saved state.
+    val visibleLevels = mutableListOf<Array<Array<String>>>()
     val fields = mutableStateMapOf<String, String>()
     val objects = mutableMapOf<String, Any>()
     var overlay by mutableStateOf<GlassOverlay?>(null)
@@ -97,6 +113,17 @@ internal sealed class GlassOverlay(val title: String) {
         val discardDraft: (() -> Unit)?,
         val confirm: () -> Unit,
     ) : GlassOverlay(title)
+
+    class Day(
+        title: String,
+        val selected: LocalDate?,
+        val optional: String?,
+        initial: LocalDate,
+        val select: (String) -> Unit,
+    ) : GlassOverlay(title) {
+        var month by mutableStateOf(initial.monthStart())
+        var wheels by mutableStateOf(false)
+    }
 }
 
 /** One main-thread render pass of one route. Field contents never enter a saved-instance bundle. */
@@ -109,7 +136,30 @@ internal class GlassPage(
 ) {
     val overlayVisible = activeOverlay != null
     val commandMenu = activeOverlay is GlassOverlay.Commands
-    val surfaceId = activeOverlay?.surfaceId ?: memory.surfaceId
+    var surfaceId = activeOverlay?.surfaceId ?: memory.surfaceId
+        private set
+
+    var nested = activeOverlay != null && memory.stepId != null
+        private set
+
+    // A real level of the presented navigation controller. Use a distinct
+    // identity for its controls and keep the editor's state underneath it.
+    fun step(name: String, leave: () -> Unit) {
+        check(rows.isEmpty() && activeOverlay == null)
+        title = name
+        nested = true
+        surfaceId = memory.stepId ?: nextSurfaceId.incrementAndGet().also { memory.stepId = it }
+        memory.leaveStep = leave
+        onBack(leave)
+    }
+
+    fun rendered() {
+        if (!nested && activeOverlay == null) {
+            memory.stepId = null
+            memory.leaveStep = null
+        }
+    }
+
     val s: LedgerSession
         get() = model.session
 
@@ -136,17 +186,35 @@ internal class GlassPage(
         back = block
     }
 
-    // Only the main stack can jump multiple levels. Process one native
-    // selection as a single snapshot change, without navigating through
-    // intermediate editors or issuing another pop for a dismissed sheet.
+    // Apply a native history selection in one change. A sheet may pop the picker
+    // and its detail together without dismissing the form underneath them.
     fun popHistory(value: String): Boolean {
         val count = value.toIntOrNull() ?: return false
+        if (
+            model.modal != null &&
+                count == 2 &&
+                nested &&
+                overlayVisible &&
+                !s.busy &&
+                !s.saving &&
+                memory.overlay === activeOverlay
+        ) {
+            val leave = memory.leaveStep ?: return false
+            memory.overlay = null
+            leave()
+            return true
+        }
         val stack = model.stack
         if (
-            s.saving || model.modal != null || overlayVisible || back != null ||
+            s.saving ||
+                model.modal != null ||
+                overlayVisible ||
+                back != null ||
                 (s.busy && route.startsWith("connect/")) ||
-                count !in 2..stack.size || stack.last().route != route
-        ) return false
+                count !in 2..stack.size ||
+                stack.last().route != route
+        )
+            return false
         stack.subList(stack.size - count, stack.size).clear()
         return true
     }
@@ -179,18 +247,19 @@ internal class GlassPage(
         val index = counts.getOrDefault(prefix, 0)
         counts[prefix] = index + 1
         val key = "$surfaceId/$prefix-$index"
+        val locked = !enabled || (s.busy && route.startsWith("connect/"))
         val attributes = buildList {
             if (action != null) add("tap")
-            if (!enabled) add("disabled")
+            if (locked) add("disabled")
             if (flags.isNotBlank()) add(flags)
         }
-        if (action != null && enabled) {
+        if (action != null && !locked) {
             events[key] = {
                 sourceKey = key
                 action(it)
             }
         }
-        if (kind == "input" && enabled) inputs[key] = value
+        if (kind == "input" && !locked) inputs[key] = value
         val display = if ("secure" in flags.split(',') && value.isNotEmpty()) "••••••••" else value
         rows +=
             (listOf(
@@ -319,9 +388,10 @@ internal class GlassPage(
         month: LocalDate,
         today: LocalDate,
         monday: Boolean,
-        start: LocalDate,
-        end: LocalDate,
+        start: LocalDate?,
+        end: LocalDate?,
         wheels: Boolean,
+        single: Boolean = false,
         change: (String) -> Unit,
     ) =
         row(
@@ -329,14 +399,16 @@ internal class GlassPage(
             "${month.year}年${month.month.number}月",
             month.toString().take(7),
             today.toString(),
-            flags = if (wheels) "wheels" else "",
+            flags =
+                listOfNotNull(if (wheels) "wheels" else null, if (single) "single" else null)
+                    .joinToString(","),
             extra =
                 listOf(
                     month.weekStart(monday).daysUntil(month).toString(),
                     month.monthEnd().day.toString(),
                     if (monday) "一二三四五六日" else "日一二三四五六",
-                    start.toString(),
-                    end.toString(),
+                    start?.toString().orEmpty(),
+                    end?.toString().orEmpty(),
                 ),
             action = change,
         )
@@ -415,6 +487,63 @@ internal class GlassPage(
         }
     }
 
+    fun pickDay(title: String, selected: LocalDate?, optional: String?, change: (String) -> Unit) {
+        memory.overlay = GlassOverlay.Day(title, selected, optional, selected ?: s.day, change)
+    }
+
+    private fun dayPicker(day: GlassOverlay.Day) {
+        val month = day.month
+        fun choose(date: LocalDate?) {
+            if (memory.overlay !== day) return
+            memory.overlay = null
+            day.select(date?.toString().orEmpty())
+        }
+        fun browse(date: LocalDate) {
+            if (date.year in 1900..2200) day.month = date
+        }
+        dateRange(
+            month,
+            s.day,
+            s.current.settings.weekStartsMonday,
+            day.selected,
+            day.selected,
+            day.wheels,
+            single = true,
+        ) { input ->
+            if (memory.overlay !== day || month != day.month) return@dateRange
+            when {
+                input == "toggle" -> day.wheels = !day.wheels
+                input == "previous" -> browse(month.monthShift(-1))
+                input == "next" -> browse(month.monthShift(1))
+                input == "today" -> choose(s.day)
+                input == "yesterday" -> choose(s.day.shift(-1))
+                day.wheels && input.startsWith("year:") ->
+                    input
+                        .substringAfter(':')
+                        .toIntOrNull()
+                        ?.takeIf { it in 1900..2200 }
+                        ?.let {
+                            browse(LocalDate(it, month.month, 1))
+                        }
+                day.wheels && input.startsWith("month:") ->
+                    input
+                        .substringAfter(':')
+                        .toIntOrNull()
+                        ?.takeIf { it in 1..12 }
+                        ?.let {
+                            browse(LocalDate(month.year, it, 1))
+                        }
+                !day.wheels && input.startsWith("day:") ->
+                    runCatching { LocalDate.parse(input.substringAfter(':')) }
+                        .getOrNull()
+                        ?.takeIf { it.monthStart() == month }
+                        ?.let(::choose)
+            }
+        }
+        if (day.wheels) sticky("选择日期") { day.wheels = false }
+        else day.optional?.let { label -> line(label, plain = true) { choose(null) } }
+    }
+
     fun confirm(
         title: String,
         message: String,
@@ -424,7 +553,8 @@ internal class GlassPage(
         action: () -> Unit,
     ) {
         if (memory.overlay == null)
-            memory.overlay = GlassOverlay.Confirm(title, message, accept, danger, discardDraft, action)
+            memory.overlay =
+                GlassOverlay.Confirm(title, message, accept, danger, discardDraft, action)
     }
 
     fun overlay(value: GlassOverlay) {
@@ -434,6 +564,7 @@ internal class GlassPage(
         title = value.title
         onBack { dismiss() }
         when (value) {
+            is GlassOverlay.Day -> dayPicker(value)
             is GlassOverlay.Commands -> {
                 fun command(item: MenuCommand, option: Boolean) {
                     val flags = buildList {
@@ -566,9 +697,10 @@ internal class GlassPage(
             }
         val navigation =
             flags +
+                (if (nested) ",nested" else "") +
                 (if (commands != null) ",commands" else "") +
                 (if (anchor.isNotEmpty() && choice?.category == true) ",category" else "") +
-                (if (back != null && !overlay) ",guard" else "") +
+                (if (back != null && !overlay && !nested) ",guard" else "") +
                 (if (s.saving || s.busy && route.startsWith("connect/")) ",saving" else "")
         val header =
             arrayOf(

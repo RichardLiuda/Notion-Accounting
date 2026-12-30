@@ -1,6 +1,8 @@
 package accounting.ui
 
 import accounting.model.*
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -78,10 +80,12 @@ fun Editor(
     val session = app
     val focus = LocalFocusManager.current
     var prompt by remember { mutableStateOf(false) }
+    val back = LocalEditorBack.current
     fun close() {
         if (!session.saving) {
             focus.clearFocus()
-            if (fields?.dirty == true) prompt = true else session.host.close()
+            if (back != null) back.leave()
+            else if (fields?.dirty == true) prompt = true else session.host.close()
         }
     }
     Column(Modifier.fillMaxSize().background(palette.canvas).imePadding()) {
@@ -91,8 +95,8 @@ fun Editor(
         ) {
             Box(Modifier.weight(1f)) {
                 Round(
-                    Symbol.Close,
-                    if (commit != null) "取消" else "关闭",
+                    if (back != null) Symbol.Left else Symbol.Close,
+                    back?.label ?: if (commit != null) "取消" else "关闭",
                     palette.text,
                     palette.paper,
                     diameter = 44,
@@ -392,7 +396,8 @@ fun Picker(
         open = !open
         query = ""
     }
-    if (open) {
+    LocalSheetBack.current(open) { open = false }
+    ExpandingChoices(open) {
         Column(
             Modifier.fillMaxWidth()
                 .background(palette.inset.copy(.45f))
@@ -435,6 +440,17 @@ fun Picker(
 
 fun List<Account>.choices() = map { it.id to it.label }
 
+@Composable
+private fun ExpandingChoices(open: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = open,
+        enter = expandVertically(tween(265), expandFrom = Alignment.Top) + fadeIn(tween(175)),
+        exit = shrinkVertically(tween(220), shrinkTowards = Alignment.Top) + fadeOut(tween(150)),
+    ) {
+        content()
+    }
+}
+
 fun List<String>.options() = map { it to it }
 
 val codes = Money.currencies.options()
@@ -454,7 +470,8 @@ fun DateLine(title: String, value: String, optional: String? = null, change: (St
         focus.clearFocus()
         open = !open
     }
-    if (open) {
+    LocalSheetBack.current(open) { open = false }
+    ExpandingChoices(open) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Round(Symbol.Left, "上一月") {
@@ -471,9 +488,24 @@ fun DateLine(title: String, value: String, optional: String? = null, change: (St
                     if (month.year < 2200 || month.month.number < 12) month = month.monthShift(1)
                 }
             }
-            CalendarGrid(month, selected) {
-                change(it.toString())
-                open = false
+            AnimatedContent(
+                targetState = month,
+                label = "calendar month",
+                transitionSpec = {
+                    val direction = if (targetState > initialState) 1 else -1
+                    (slideInHorizontally(tween(230)) { it * direction } +
+                        fadeIn(tween(190))) togetherWith
+                        (slideOutHorizontally(tween(230)) { -it * direction } + fadeOut(tween(175)))
+                },
+            ) { visibleMonth ->
+                Column {
+                    CalendarGrid(visibleMonth, selected) {
+                        if (open && visibleMonth == month) {
+                            change(it.toString())
+                            open = false
+                        }
+                    }
+                }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                 TextAction("前一年", enabled = month.year > 1900) { month = month.monthShift(-12) }

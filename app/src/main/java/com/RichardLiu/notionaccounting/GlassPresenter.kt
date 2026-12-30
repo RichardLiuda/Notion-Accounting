@@ -62,6 +62,7 @@ internal class GlassPresenter(val model: MobileModel, private val tile: TileEntr
                 notionScreen(route) -> Unit
                 !otherScreen(route) -> unavailable()
             }
+            rendered()
         }
     }
 
@@ -86,17 +87,46 @@ internal class GlassPresenter(val model: MobileModel, private val tile: TileEntr
         // long-press Back. Only send the titles, never routes or editor data.
         val parents =
             if (model.stack.isEmpty() || model.modal != null || page.overlayVisible) emptyList()
-            else buildList {
-                add(roots[model.tab].title)
-                for (i in 0 until model.stack.lastIndex) add(model.stack[i].title)
-            }
-        return page.finish(
-            flags(page),
-            model.stack.size + if (model.modal == null) 0 else 1,
-            page.overlayVisible,
-            layoutGeneration,
-            parents,
-        )
+            else
+                buildList {
+                    add(roots[model.tab].title)
+                    for (i in 0 until model.stack.lastIndex) add(model.stack[i].title)
+                }
+        val result =
+            page.finish(
+                flags(page),
+                model.stack.size + if (model.modal == null) 0 else 1,
+                page.overlayVisible,
+                layoutGeneration,
+                parents,
+            )
+        val saved = model.modal?.let { memory[it] }?.visibleLevels
+        if (saved != null && !page.overlayVisible && !model.session.busy && !model.session.saving) {
+            val depth = if (page.nested) 1 else 0
+            while (saved.size > depth) saved.removeAt(saved.lastIndex)
+            if (saved.size == depth)
+                saved.add(
+                    if (result.last()[0] == "toast") result.copyOfRange(0, result.lastIndex)
+                    else result
+                )
+        }
+        return result
+    }
+
+    // On window recreation only, restore the covered views before presenting the top screen.
+    // A secure field is already masked by GlassPage.row. Never retain a GlassPage or its inputs.
+    fun restoreFrames(rows: Array<Array<String>>): Array<Array<String>> {
+        val modal = model.modal ?: return rows
+        val header = rows.first()
+        val depth = (if ("nested" in header[7]) 1 else 0) + (if (header[10] == "1") 1 else 0)
+        if (floating || depth == 0) return rows
+        val saved = memory[modal]?.visibleLevels ?: return rows
+        if (saved.size < depth) return rows
+        return buildList {
+            repeat(depth) { addAll(saved[it]) }
+            addAll(rows)
+        }
+            .toTypedArray()
     }
 
     fun dark(systemDark: Boolean) =

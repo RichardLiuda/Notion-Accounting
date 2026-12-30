@@ -89,7 +89,7 @@ class RangeCalendar final : public View, public PickerViewDataSource, public Pic
             for (size_t i = 0; i < dates_.size(); ++i)
                 add("day:" + iso(i), dates_[i]);
         }
-        for (size_t i = 0; i < shortcuts_.size(); ++i)
+        for (size_t i = 0; i < shortcuts_.size() && shortcuts_[i]; ++i)
             add(keys[i], shortcuts_[i]);
     }
 
@@ -140,9 +140,10 @@ class RangeCalendar final : public View, public PickerViewDataSource, public Pic
         viewport_->setFrame({0, bodyY, w, bodyHeight});
         viewport_->setClipsToBounds(true);
         addSubview(viewport_);
-        const double width = (w - 24) / 4;
+        const size_t count = row_.has("single") ? 2 : 4;
+        const double width = (w - 24) / count;
         constexpr std::array titles{"昨天", "今天", "近7天", "近30天"};
-        for (size_t i = 0; i < shortcuts_.size(); ++i) {
+        for (size_t i = 0; i < count; ++i) {
             ButtonConfiguration config;
             config.title = titles[i];
             config.style = ButtonConfiguration::Style::Tinted;

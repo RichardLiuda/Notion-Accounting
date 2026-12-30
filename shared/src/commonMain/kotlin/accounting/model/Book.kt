@@ -103,13 +103,16 @@ class Book(val documents: Map<String, Document>) {
         get() =
             documents.values.count { it.dirty && it.remote == null && it.current.item !is Legacy }
 
+    private val originalPages = documents.values.mapNotNullTo(mutableSetOf()) { it.original?.page }
     val legacy =
         items
             .filterIsInstance<Legacy>()
             .filterNot { raw ->
-                documents["import:${raw.page}"]?.let {
-                    it.current.removed || (it.current.item as? Entry)?.legacyRevision == raw.edited
-                } == true
+                raw.page in originalPages ||
+                    documents["import:${raw.page}"]?.let {
+                        it.current.removed ||
+                            (it.current.item as? Entry)?.legacyRevision == raw.edited
+                    } == true
             }
             .sortedByDescending { it.day }
     val deleted =
@@ -214,6 +217,15 @@ class Book(val documents: Map<String, Document>) {
         for (item in changed) {
             val old = next[item.id]
             require(old?.remote == null) { "这条记录有同步冲突，请先核对" }
+            if (item is Entry && old?.original != null) {
+                require(old.original.conflict == null) { "请先在 Notion 同步中处理这笔冲突" }
+                require(
+                    item.isPostedCny(this) &&
+                        item.direction == (old.current.item as Entry).direction
+                ) {
+                    "已匹配原库的流水需保留收支方向和人民币已入账状态"
+                }
+            }
             require(old == null || old.current.item::class == item::class) { "记录标识重复" }
             if (old?.effective == item) continue
             // Linking an old summary can update last_edited_time without changing a single
@@ -244,6 +256,7 @@ class Book(val documents: Map<String, Document>) {
         for (id in remove) {
             val d = next[id] ?: continue
             require(d.remote == null) { "请先处理同步冲突" }
+            require(d.original?.conflict == null) { "请先在 Notion 同步中处理这笔冲突" }
             if (!d.current.removed)
                 next[id] =
                     d.copy(
@@ -342,7 +355,19 @@ class Book(val documents: Map<String, Document>) {
         }
         require(activeAccounts.isNotEmpty()) { "至少保留一个可用账户" }
         require(documents.size <= 80_000) { "账本已超出本机支持的记录数" }
+        require(originalPages.size == documents.values.count { it.original?.page != null }) {
+            "多笔流水指向同一原库页面，请核对备份"
+        }
         documents.forEach { (id, doc) ->
+            doc.original?.let { state ->
+                require(
+                    doc.current.item is Entry &&
+                        state.source.isNotBlank() &&
+                        (state.page != null || state.key.isNotBlank())
+                ) {
+                    "原库页面关联无效"
+                }
+            }
             require(
                 id.isNotBlank() &&
                     id == doc.id &&
