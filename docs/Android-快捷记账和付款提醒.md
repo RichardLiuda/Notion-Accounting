@@ -1,6 +1,8 @@
 # Android 快捷记账和付款提醒
 
-适用于 Notion Accounting 2.2.7 至 2.2.9。快捷记账和付款提醒互相独立。使用控制中心小窗无需开启通知使用权或悬浮窗权限。两者都不会修改 Notion 的字段、脚本或连接。
+以下操作适用于 Android 2.3.6。控制中心小窗可以独立使用，无需开启付款提醒、通知使用权或悬浮窗权限。付款提醒默认关闭，开启后也要由本人确认才会入账。
+
+两种入口都先保存到本机。已经启用同步时，保存的流水沿用[当前账本的同步规则](../README.md#notion)。例如，使用原库双向同步时，快捷记下的人民币收支会同步到已连接的对应明细库，外币收支留在本机。
 
 | 控制中心的快捷记账 | 当前应用上方的记账小窗 | 点击付款提醒后 |
 | --- | --- | --- |
@@ -49,6 +51,8 @@
 付款已经完成，因此使用普通系统通知。是否出现横幅由系统和通知设置决定。本版本未接入 OPPO 流体云，也不要求悬浮窗权限。可参阅 [Android 实时更新的适用场景](https://developer.android.com/develop/ui/views/notifications/live-update?hl=en) 和 [OPPO 流体云接入说明](https://open.oppomobile.com/documentation/page/info?id=12965)。
 
 ## 验证范围
+
+[2.3.6 的回归](移动端验证.md#android-236)在 Android 16 和 Android 8 两台离线模拟器上完成。两台设备都跳过了需要另行授权的系统通知栏投递用例。
 
 [解析器测试](../app/src/androidTest/java/com/RichardLiu/notionaccounting/PaymentNoticeParserTest.kt)与[通知筛选和时效测试](../app/src/androidTest/java/com/RichardLiu/notionaccounting/PaymentInboxTest.kt)使用虚构文本。[通知栏联调](../app/src/androidTest/java/com/RichardLiu/notionaccounting/PaymentDeliveryTest.kt)仅供具有测试授权、没有个人数据的离线 Android 模拟器运行。它把虚构的通知对象交给同一处理入口，使用真实系统通知栏点击提醒。测试程序不授予系统权限。
 

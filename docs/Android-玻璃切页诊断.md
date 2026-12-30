@@ -1,6 +1,6 @@
 # 用 Android Studio 排查 UiUi 切页卡顿
 
-适用于 Android 2.2.4 及以上版本。日志只写入 Android Logcat。应用不生成日志文件，也不上传日志。
+Android 2.2.4 起可以用 `tag:NAGlass` 查看切页日志。排查 2.3.6 时，建议先用 [Dev 包](../README.md#android-build)的示例账本复现。下文标注了旧版本的问题特征和修复版本，[验证记录](移动端验证.md)列出了各次测量的设备与范围。应用只写入 Android Logcat，不生成或上传日志文件。
 
 <a id="rapid-report"></a>
 
@@ -28,7 +28,7 @@
 
 2.3.3 中，[UiUi 分段控件](../app/src/main/cpp/LedgerRows.h)在选项改变时记录顺序号。[主线程](../app/src/main/java/com/RichardLiu/notionaccounting/GlassBridge.kt)将已处理的序号和本帧数据一起交给渲染线程。某个控件有更新的操作时，旧帧不能改回它的选中项。已处理完这些操作后，程序仍能主动切换选项。用 [delayedSegmentSelection](../app/src/main/cpp/tests/ReleaseChecks.h) 重现同一组手势，另用 [LedgerFlowTest](../app/src/androidTest/java/com/RichardLiu/notionaccounting/LedgerFlowTest.kt) 验证同帧切换记录筛选和编辑交易类型。[实测结果](移动端验证.md#android-233)。
 
-## 在 Android Studio 调试 2.3.1
+## 在 Android Studio 排查控件和转场
 
 ### 分段文字、松手回弹和记录菜单
 
