@@ -93,6 +93,7 @@ class RecordMenu final {
         }
         finishSection();
         auto result = std::make_unique<RecordMenu>();
+        result->selected_ = selected;
         result->item_ = *item;
         // A selection can open another sheet. While the menu collapses, never
         // deliver a second tap to the still-visible transaction underneath.
@@ -110,8 +111,8 @@ class RecordMenu final {
                 continue;
             result->view_ = view;
             result->setTypeScale(style.scale);
-            // UiUi invokes an Action as dismissal begins. Dispatch to Kotlin
-            // only once, after the source has regained its glass and touch area.
+            // UiUi invokes a selection as dismissal begins. Keep its shield
+            // until the glass returns, then deliver exactly one command.
             view->setDidDismiss([send = style.send, selected, shield = result->shield_, item = result->item_] {
                 shield->removeFromSuperview();
                 item->setMenu({});
@@ -132,6 +133,16 @@ class RecordMenu final {
 
     bool mounted() const { return view_ && view_->superview(); }
     bool moving() const { return mounted() && (!view_->isPresented() || view_->isDismissing()); }
+
+    void resumeAfterOutsideTap(const Event &send) {
+        // By the next scene pass UiUi has finished dispatching the initiating
+        // gesture and its synchronous selection callback. Only a cancellation
+        // leaves "back". The menu is already non-interactive and owns that
+        // touch until up. Let a *new* gesture hit the records page even if
+        // submitting the last frames of the closing lens takes a long time.
+        if (mounted() && view_->isDismissing() && resumeSource())
+            send(Node{"back", {}, {}});
+    }
 
     bool popSubmenu() {
         if (!mounted() || view_->isDismissing() || !view_->submenuDepth())
@@ -162,12 +173,14 @@ class RecordMenu final {
         return false;
     }
 
-    void close(bool animated) {
+    void close(bool animated, bool returningToSource = false) {
         if (!mounted())
             return;
         // A model change (for example, system Back) already consumed the exit.
         view_->setDidDismiss({});
         view_->dismiss(Reason::Programmatic, animated);
+        if (returningToSource)
+            resumeSource();
     }
 
     std::vector<Node> nodes() const {
@@ -209,6 +222,16 @@ class RecordMenu final {
     }
 
   private:
+    bool resumeSource() {
+        if (*selected_ != "back")
+            return false;
+        selected_->clear();
+        view_->setDidDismiss({});
+        shield_->removeFromSuperview();
+        item_->setMenu({});
+        return true;
+    }
+
     static std::optional<Rect> visibleRow(const std::shared_ptr<List> &list, const MenuElement &element) {
         // UiUi expands the submenu clip around an already laid out list.
         // Rows below the moving glass edge can't be hit or read yet.
@@ -277,6 +300,7 @@ class RecordMenu final {
     }
 
     std::shared_ptr<BarButtonItem> item_;
+    std::shared_ptr<std::string> selected_;
     std::shared_ptr<MenuView> view_;
     ViewPtr shield_;
 };

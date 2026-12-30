@@ -2,7 +2,17 @@
 
 适用于 Android 2.2.4 及以上版本。日志只写入 Android Logcat。应用不生成日志文件，也不上传日志。
 
-## 在 Android Studio 调试 2.3.0
+## 在 Android Studio 调试 2.3.1
+
+### 分段文字、松手回弹和记录菜单
+
+**分段切换**　从「添加」开始，依次点收入、支出，再慢慢拖过中线。观察中间帧里的两个标题。在 Android Studio 中按当前应用进程筛选 `tag:IPR level:ERROR`。如果两边同时空白且每帧出现两次 `content has no Vulkan implementation`，先检查 [过渡图像的 Vulkan 注册](../app/src/main/cpp/IPRInterpolatedText.cmake)。UiUi 在选中状态变化时混合两种字重，Vulkan 需要绘制混合中的图像。保留镜片边缘的正常折射，不要为规避错误把标题固定成无动画的位图。
+
+**松手回弹**　在「记录」长按上月箭头后松手，重复下月、回到本月和隐藏金额。再检查「详细记账」中的到账开关和保存按钮。用 [ReleaseChecks](../app/src/main/cpp/tests/ReleaseChecks.h) 在抬手后立即传入新模型，核对控件实例、按压缩放、镜片进度、回到静止和只触发一次。若只检查最终画面，会错过中途重建控件的故障。切换账本、外观或页面时仍要丢弃不属于当前页面的内容。
+
+**更多操作**　打开菜单后，点空白处收起，立刻点一次搜索。再试系统返回和在关闭中重新点「更多操作」。选择排序或筛选时，下面的流水不能收到这次触摸。在 `stage=begin` 日志中同时查找 `page=book`、`fromLayer=root` 和 `layer=overlay`，即可定位菜单的打开事件。收起时两个层级的值互换。按同一 `nav` 查找带有 `stage=frame` 和 `first=true` 的首帧。首帧的 `elapsedUs` 包含应用处理和提交，不能当作屏幕显示延迟。两次手势靠得很近时，旧版延迟派发的返回事件可能会取到下一次抬手的时间，不能只靠 `inputUs` 判断是否吞点。
+
+在隔离 Dev 上运行 `WindowFlowTest.cancellingRecordMenuAcceptsTheFirstNewTouch`。它按两种方式关闭菜单，150 毫秒后直接点搜索，期间不等待无障碍树刷新。用 `-e menuRounds 6` 交替跑六轮。`WindowFlowTest.segmentedTitlesSurviveVulkanWeightChanges` 检查转场中两侧的文字像素。更多背景见[本轮实测](移动端验证.md#android-231)。
 
 ### 面板里的下一层
 

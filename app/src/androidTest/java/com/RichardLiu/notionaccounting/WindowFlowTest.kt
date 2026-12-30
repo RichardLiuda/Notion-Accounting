@@ -230,6 +230,91 @@ class WindowFlowTest {
     }
 
     @Test
+    fun segmentedTitlesSurviveVulkanWeightChanges() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            var native = false
+            scenario.onActivity { native = it.window.decorView.nativeSurface() }
+            org.junit.Assume.assumeTrue("Requires UiUi labels", native)
+            val labels = listOf(await("收入", true), await("支出", true))
+            val light =
+                runner.targetContext.resources.configuration.uiMode and
+                    Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES
+            // Inspect the centers only. Do not count the lens rim, dividers or system bar.
+            for ((index, targetLabel) in labels.withIndex()) {
+                tap(targetLabel)
+                repeat(7) { frame ->
+                    val image = requireNotNull(automation.takeScreenshot())
+                    try {
+                        for ((position, rect) in labels.withIndex()) {
+                            val w = rect.width() / 6
+                            val h = rect.height() / 4
+                            var ink = 0
+                            for (x in rect.centerX() - w until rect.centerX() + w) {
+                                for (y in rect.centerY() - h until rect.centerY() + h) {
+                                    val green = image.getPixel(x, y) shr 8 and 255
+                                    if (if (light) green < 90 else green > 185) ink++
+                                }
+                            }
+                            assertTrue(
+                                "Blank title $position in frame $frame switching to $index",
+                                ink >= 18,
+                            )
+                        }
+                    } finally {
+                        image.recycle()
+                    }
+                }
+                await(if (index == 0) "记一笔收入" else "记一笔支出")
+            }
+        }
+    }
+
+    @Test
+    fun cancellingRecordMenuAcceptsTheFirstNewTouch() {
+        ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+            await("记一笔支出")
+            var native = false
+            scenario.onActivity { native = it.window.decorView.nativeSurface() }
+            org.junit.Assume.assumeTrue("Requires UiUi menus", native)
+            tap("记录")
+            val rounds =
+                InstrumentationRegistry.getArguments()
+                    .getString("menuRounds")
+                    ?.toIntOrNull()
+                    ?.coerceIn(2, 10) ?: 2
+            repeat(rounds) { index ->
+                val search = await("搜索流水", true, true)
+                val more = await("更多操作", true, true)
+                tap(more)
+                await("筛选流水", true)
+                if (index % 2 == 0) {
+                    val window = Rect()
+                    automation.rootInActiveWindow.getBoundsInScreen(window)
+                    val down = SystemClock.uptimeMillis()
+                    val x = window.width() * .08f
+                    pointer(down, MotionEvent.ACTION_DOWN, x, window.height() * .72f)
+                    pointer(down, MotionEvent.ACTION_UP, x, window.height() * .72f)
+                } else {
+                    runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                }
+                // No idle/accessibility wait between the two gestures. System Back
+                // and an outside tap travel through different dismissal paths.
+                SystemClock.sleep(150)
+                tap(search)
+                await("搜索全部日期", true)
+                runner.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+                await("更多操作", true, true)
+                scenario.onActivity {
+                    assertEquals(2, it.model.tab)
+                    assertNull(it.model.modal)
+                    assertTrue(it.model.stack.isEmpty())
+                }
+            }
+        }
+    }
+
+    @Test
     fun recordMenuSortsAndDismissesOneLayerAtATime() {
         ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
             await("记一笔支出")
@@ -809,6 +894,61 @@ class WindowFlowTest {
     }
 
     @Test
+    fun reviewTrashRequiresConfirmationAndDoesNotPostZero() {
+        // Compose exposes the sheet before its entrance ends, and can briefly
+        // expose the old window while an alert exits. A non-clickable row is
+        // also expected while the foreground sync owns the connection.
+        fun choose(label: String) {
+            var last = Rect()
+            var stableSince = 0L
+            waitFor("settled, actionable $label") {
+                val rect = Rect()
+                // Compose can expose the label as a child of the clickable row.
+                var node = find(automation.rootInActiveWindow, label, true)
+                while (node != null && !node.isClickable) node = node.parent
+                if (node?.isEnabled == true) node.getBoundsInScreen(rect)
+                if (rect != last) {
+                    stableSince = SystemClock.uptimeMillis()
+                    last = rect
+                }
+                !rect.isEmpty && SystemClock.uptimeMillis() - stableSince >= 250
+            }
+            tap(last)
+        }
+        OriginalDeviceFixture(runner.targetContext, review = true).use { fixture ->
+            ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
+                await("记一笔支出")
+                scenario.onActivity { it.model.open("legacyReview", "旧账核对", true) }
+                choose("零元样例")
+                await("核实金额")
+                choose("删除记录")
+                await("移入回收站", true)
+                choose("取消")
+                await("核实金额")
+                assertEquals(0, fixture.trashed)
+                scenario.onActivity { assertEquals(1, it.model.session.current.legacy.size) }
+                choose("删除记录")
+                choose("移入回收站")
+                waitFor("dismissed review after confirming one trashed page") {
+                    var closed = false
+                    scenario.onActivity {
+                        closed = it.model.modal == null && !it.model.session.busy
+                    }
+                    closed && fixture.trashed == 1
+                }
+                await("记一笔支出")
+                scenario.onActivity {
+                    assertTrue(it.model.session.current.legacy.isEmpty())
+                    assertTrue(it.model.session.current.entries.isEmpty())
+                }
+                assertEquals(1, fixture.trashed)
+                assertEquals(0, fixture.uploads)
+                assertEquals(0, fixture.schemaChanges)
+            }
+        }
+    }
+
+    @Test
     fun recreatedDatePickerReturnsThroughTheReviewAndNeverPostsTheException() {
         ActivityScenario.launch(WindowTestActivity::class.java).use { scenario ->
             await("记一笔支出")
@@ -826,6 +966,7 @@ class WindowFlowTest {
             }
             tap("待核金额")
             val before = await("核实金额", true)
+            assertNull(find(automation.rootInActiveWindow, "删除记录", false))
             tap("发生日期")
             val today = await("今天", true)
             scenario.recreate()

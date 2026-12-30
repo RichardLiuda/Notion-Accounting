@@ -21,6 +21,7 @@ include(UiUiNavigation.cmake)
 if(ANDROID)
     include(IPRPresentation.cmake)
     include(IPRAtlas.cmake)
+    include(IPRInterpolatedText.cmake)
     # Rasterizing text and vector paths at phone resolution is prohibitively
     # slow at -O0. Keep the ledger bridge debuggable and optimize only the
     # vendored renderer, including its font and path dependencies.

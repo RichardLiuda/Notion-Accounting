@@ -128,7 +128,25 @@ ledger_navigation_source(Menus/ContextMenu/Internal/ContextMenuView.cpp
     }]=]
 [=[#include "UiUi/Menus/Action/Action.h"]=]
 [=[#include "UiUi/Menus/Action/Action.h"
-#include "UiUi/Text/StringLayout/StringLayout.h"]=]
+#include "UiUi/Text/StringLayout/StringLayout.h"
+#include "@CMAKE_CURRENT_LIST_DIR@/RecordMenuMotion.h"]=]
+[=[morph_(morphContext_),]=]
+[=[morph_(morphContext_, ledger::recordMotionSettings(menu_ && menu_->identifier() == "ledger.records.full")),]=]
+[=[    glass->setGaussianRadius(morph_.unionGaussianRadius());]=]
+[=[    if (menu_ && menu_->identifier() == "ledger.records.full")
+        ledger::recordMenuUnion(*glass, morph_);
+    else
+        glass->setGaussianRadius(morph_.unionGaussianRadius());]=]
+[=[    morph_.setContainerSize(bounds().size);
+    morph_.setPointScale(traitCollection().displayScale);]=]
+[=[    morph_.setContainerSize(menu_ && menu_->identifier() == "ledger.records.full"
+        ? ledger::recordLensSize(bounds().size, source_.groupRect, menuFrame_) : bounds().size);
+    morph_.setPointScale(traitCollection().displayScale);]=]
+[=[    morph_.setContainerSize(bounds().size);
+    if (const auto &container = morphContext_->sharedAnimationContainerView(); container->superview()) {]=]
+[=[    morph_.setContainerSize(menu_ && menu_->identifier() == "ledger.records.full"
+        ? ledger::recordLensSize(bounds().size, source_.groupRect, menuFrame_) : bounds().size);
+    if (const auto &container = morphContext_->sharedAnimationContainerView(); container->superview()) {]=]
 [=[        return metrics::defaultMenuWidth;]=]
 [=[        if (source_.backButtonOffset != 0 && menu_) {
             TextAttributes attributes;
@@ -158,7 +176,33 @@ ledger_navigation_source(Menus/ContextMenu/Internal/ContextMenuView.cpp
         alongside = {};
     }
     if (dismissing_) {
-        if (!animated && (history || commands || usesBasicMorph())) {]=])
+        if (!animated && (history || commands || usesBasicMorph())) {]=]
+[=[    const double delta = timestamp_ < 0 ? 0 : std::clamp(timestamp - timestamp_, 0.0, 0.1);]=]
+[=[    const bool recordMotion = morphing_ && menu_ && menu_->identifier() == "ledger.records.full";
+    const bool firstMotionFrame = timestamp_ < 0;
+    const double delta = timestamp_ < 0 ? 0 : std::clamp(timestamp - timestamp_, 0.0, 0.1);]=]
+[=[    if (morphing_) {
+        pending |= morph_.advance(delta);
+        pending |= glassMaterial_.advance(delta, SpringTolerance::standard());
+    }]=]
+[=[    bool recordAtRest = false;
+    if (morphing_) {
+        const double step = recordMotion
+            ? ledger::recordMotionStep(delta, firstMotionFrame, dismissing_) : delta;
+        const bool moving = morph_.advance(step);
+        const bool tinting = glassMaterial_.advance(step, SpringTolerance::standard());
+        recordAtRest = recordMotion &&
+            ledger::recordMenuAtRest(morph_, dismissing_, source_.groupRect, menuFrame_);
+        if (recordAtRest && dismissing_) {
+            // One teardown releases the portal, restores the source, drops the
+            // input shield and delivers exactly one selection (or cancellation).
+            finishDismissal();
+            return false;
+        }
+        pending |= !recordAtRest && (moving || tinting);
+    }]=]
+[=[    if (morphing_ && !dismissing_ && !morph_.advance(0)) {]=]
+[=[    if (morphing_ && !dismissing_ && (recordAtRest || !morph_.advance(0))) {]=])
 
 # UiUi's one-line menu row is 42 pt at the default content size. Keep a 44 pt
 # touch target for the ledger commands, even with the smallest Android font.

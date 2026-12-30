@@ -136,6 +136,9 @@ internal class GlassPage(
 ) {
     val overlayVisible = activeOverlay != null
     val commandMenu = activeOverlay is GlassOverlay.Commands
+    val commandMenuChanged
+        get() = commandMenu != (memory.overlay is GlassOverlay.Commands)
+
     var surfaceId = activeOverlay?.surfaceId ?: memory.surfaceId
         private set
 

@@ -10,6 +10,7 @@
 #include "UiUi/Views/Switch/Switch.h"
 #include "UiUi/Views/VisualEffectView/VisualEffectView.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 
@@ -190,6 +191,9 @@ inline Surface glass(const Style &style, const ViewPtr &parent, Rect frame, doub
 // Android can send down and up before UiUi's switch press delay has elapsed.
 // Let its press and drag recognizers win. Fall back only for an unhandled tap.
 class RowSwitch final : public Switch {
+  public:
+    explicit RowSwitch(bool animated) : animated_(animated) {}
+
   protected:
     void layoutSubviews() override {
         Switch::layoutSubviews();
@@ -207,9 +211,11 @@ class RowSwitch final : public Switch {
     void quickTap() {
         if (!isEnabled())
             return;
-        setOn(!isOn());
+        setOn(!isOn(), animated_);
         sendActionsForEvents(ControlEvent::ValueChanged, nullptr);
     }
+
+    bool animated_;
 };
 
 class RowControl : public Control {
@@ -277,6 +283,41 @@ struct Cell {
     double detailHeight = 0;
     double valueHeight = 0;
     bool stacked = false;
+};
+
+// Only rows whose own action changes their layout need a persistent owner.
+// Keep the actual control and its recognizers in the same window while the
+// content around them changes. Never retain a field, its value or its editor.
+class ControlArea final : public View {
+  public:
+    static bool supports(const Row &r) {
+        return r.kind == "toggle" || r.kind == "action" || r.kind == "sticky" ||
+               (r.kind == "period" && r.extras.size() == 3) || (r.kind == "balance" && r.extras.size() == 2);
+    }
+
+    explicit ControlArea(const Row &r)
+        : key_(r.key), kind_(r.kind), toggleTitle_(r.kind == "toggle" ? r.title : "") {}
+
+    bool matches(const Row &r) const {
+        return kind_ == r.kind && key_ == r.key && (kind_ != "toggle" || toggleTitle_ == r.title);
+    }
+
+    // Rebuild only decorations and labels. The interactive subtrees own
+    // press/drag, lens and lift springs and must not be reparented.
+    void clearDecorations() {
+        const auto children = subviews();
+        for (const auto &child : children)
+            if (child != button && child != toggle && child != arrows.outer && child != reset.outer)
+                child->removeFromSuperview();
+    }
+    std::shared_ptr<Button> button;
+    std::shared_ptr<RowControl> toggle;
+    Surface arrows, reset;
+    std::array<std::shared_ptr<Button>, 3> steps;
+    std::shared_ptr<Label> periodLabel;
+
+  private:
+    const std::string key_, kind_, toggleTitle_;
 };
 
 inline bool quickLine(const Row &r, const Style &s) {
@@ -405,9 +446,14 @@ inline ActionColors actionColors(const Style &s, const Row &r) {
     return {{}, s.tone(r.tone)};
 }
 
-inline void actionContent(const ViewPtr &parent, const Style &s, const Row &r, double w, double h,
+inline void actionContent(const std::shared_ptr<ControlArea> &parent, const Style &s, const Row &r, double w, double h,
                           std::vector<Target> &targets) {
-    auto button = std::make_shared<Button>(ButtonType::System);
+    auto &button = parent->button;
+    if (!button) {
+        button = std::make_shared<Button>(ButtonType::System);
+        tap(button, s, r);
+        parent->addSubview(button);
+    }
     button->setFrame({0, 0, w, h});
     ButtonConfiguration config;
     config.title = r.title;
@@ -425,8 +471,7 @@ inline void actionContent(const ViewPtr &parent, const Style &s, const Row &r, d
     button->setConfiguration(config);
     button->titleLabel()->setAdjustsFontSizeToFitWidth(true);
     button->titleLabel()->setMinimumScaleFactor(.72);
-    tap(button, s, r);
-    parent->addSubview(button);
+    button->setEnabled(!r.has("disabled"));
     if (r.has("busy")) {
         auto spinner = std::make_shared<ActivityIndicatorView>();
         spinner->setFrame({w - 39, (h - 20) / 2, 20, 20});
@@ -603,20 +648,31 @@ inline std::shared_ptr<Button> toolbarButton(const ViewPtr &parent, Rect frame,
 }
 
 // Momentary calendar actions are not a mutually exclusive mode selector.
-inline void period(const ViewPtr &parent, const Style &s, const Row &r, const Cell &m, double w,
+inline void period(const std::shared_ptr<ControlArea> &parent, const Style &s, const Row &r, const Cell &m, double w,
                    std::vector<Target> &targets) {
     const double y = m.stacked ? m.titleHeight + 8 : 0;
     const double h = m.height - y;
     const double width = m.stacked ? 100. : std::min(w - m.trailing - 12,
         std::max(190., rows::width(r.title, s.type(16), FontWeight::Semibold) + 100));
-    const auto arrows = glass(s, parent, {0, y, width, h}, h / 2, {}, true);
-    const auto reset = glass(s, parent, {w - m.trailing, y, m.trailing, h}, h / 2, {}, true);
+    auto &arrows = parent->arrows;
+    auto &reset = parent->reset;
+    const Rect left{0, y, width, h}, right{w - m.trailing, y, m.trailing, h};
+    if (!arrows.outer) {
+        arrows = glass(s, parent, left, h / 2, {}, true);
+        reset = glass(s, parent, right, h / 2, {}, true);
+    } else {
+        arrows.outer->setFrame(left);
+        reset.outer->setFrame(right);
+    }
+    auto &date = parent->periodLabel;
+    if (date)
+        date->removeFromSuperview();
     if (m.stacked)
-        label(parent, r.title, {4, 0, w - 8, m.titleHeight}, s.type(16), s.primary(),
-              FontWeight::Semibold, TextAlignment::Left, 0);
+        date = label(parent, r.title, {4, 0, w - 8, m.titleHeight}, s.type(16), s.primary(),
+                     FontWeight::Semibold, TextAlignment::Left, 0);
     else
-        label(arrows.content, r.title, {44, 0, width - 88, h}, s.type(16), s.primary(),
-              FontWeight::Semibold, TextAlignment::Center);
+        date = label(arrows.content, r.title, {44, 0, width - 88, h}, s.type(16), s.primary(),
+                     FontWeight::Semibold, TextAlignment::Center);
     for (int i = 0; i < 3; ++i) {
         ButtonConfiguration config;
         config.contentInsets = {};
@@ -631,13 +687,21 @@ inline void period(const ViewPtr &parent, const Style &s, const Row &r, const Ce
             config.image = s.glyphs->icon(i == 0 ? "Left" : "Right", 21);
             config.foregroundColor = s.primary();
         }
-        auto button = toolbarButton(i == 1 ? reset.content : arrows.content, frame, std::move(config));
-        tap(button, s, r, std::to_string(i));
+        auto &button = parent->steps[i];
+        if (!button) {
+            button = toolbarButton(i == 1 ? reset.content : arrows.content, frame, std::move(config));
+            tap(button, s, r, std::to_string(i));
+        } else {
+            button->setFrame(frame);
+            if (i == 1 && button->configuration()->title != r.extras[i])
+                button->setConfiguration(std::move(config));
+            button->setEnabled(!r.has("disabled"));
+        }
         targets.push_back({r.key, std::to_string(i), button});
     }
 }
 
-inline void balance(const ViewPtr &parent, const Style &s, const Row &r, const Cell &m, double w,
+inline void balance(const std::shared_ptr<ControlArea> &parent, const Style &s, const Row &r, const Cell &m, double w,
                     std::vector<Target> &targets) {
     const double span = std::max(1., w - 40.);
     ButtonConfiguration config;
@@ -649,10 +713,17 @@ inline void balance(const ViewPtr &parent, const Style &s, const Row &r, const C
     config.image = s.glyphs->icon(r.icon, 19);
     config.imagePlacement = ButtonImagePlacement::Trailing;
     config.imagePadding = 8;
-    const auto hide = toolbarButton(parent, {0, 3, w, m.titleHeight}, std::move(config));
-    hide->setContentHorizontalAlignment(ButtonHorizontalAlignment::Leading);
-    hide->titleLabel()->setNumberOfLines(0);
-    tap(hide, s, r);
+    auto &hide = parent->button;
+    if (!hide) {
+        hide = toolbarButton(parent, {0, 3, w, m.titleHeight}, std::move(config));
+        hide->setContentHorizontalAlignment(ButtonHorizontalAlignment::Leading);
+        hide->titleLabel()->setNumberOfLines(0);
+        tap(hide, s, r);
+    } else {
+        hide->setFrame({0, 3, w, m.titleHeight});
+        hide->setConfiguration(std::move(config));
+        hide->setEnabled(!r.has("disabled"));
+    }
     targets.push_back({r.key, {}, hide});
     auto figure = label(parent, r.value, {20, m.titleHeight - 3, span, m.valueHeight},
                         std::min(48., s.type(35)), s.primary(), FontWeight::Bold);
@@ -741,10 +812,25 @@ inline void chart(const ViewPtr &parent, const Style &s, const Row &r, const Cel
 
 inline void line(const ViewPtr &parent, const Style &s, const Row &r, const Cell &m, double w,
                  std::vector<Target> &targets) {
-    auto control = std::make_shared<RowControl>();
-    control->setFrame({0, 0, w, m.height});
-    parent->addSubview(control);
+    auto area = std::dynamic_pointer_cast<ControlArea>(parent);
     const bool toggle = r.kind == "toggle";
+    const bool reuse = toggle && area && area->toggle;
+    auto control = reuse ? area->toggle : std::make_shared<RowControl>();
+    control->setFrame({0, 0, w, m.height});
+    std::shared_ptr<RowSwitch> sw;
+    if (reuse) {
+        const auto children = control->subviews();
+        for (const auto &child : children) {
+            if (auto existing = std::dynamic_pointer_cast<RowSwitch>(child))
+                sw = existing;
+            else
+                child->removeFromSuperview();
+        }
+    } else {
+        parent->addSubview(control);
+        if (toggle && area)
+            area->toggle = control;
+    }
     const auto ink = s.tone(r.tone);
     const auto titleColor = r.value.empty() && r.icon.empty() ? ink : s.primary();
     const double span = std::max(1., w - m.leading - m.trailing);
@@ -781,19 +867,22 @@ inline void line(const ViewPtr &parent, const Style &s, const Row &r, const Cell
           s.type(17), titleColor, FontWeight::Regular, TextAlignment::Left, 0);
     y += m.titleHeight;
     if (toggle) {
-        auto sw = std::make_shared<RowSwitch>();
+        if (!sw) {
+            sw = std::make_shared<RowSwitch>(!s.reduced);
+            sw->setOnTintColor(s.tone("green"));
+            sw->addAction(
+                [send = s.send, key = r.key](auto sender) {
+                    send(Node{key, std::static_pointer_cast<Switch>(sender)->isOn() ? "1" : "0",
+                              screenRect(sender)});
+                },
+                ControlEvent::ValueChanged);
+            control->addSubview(sw);
+        }
         const auto fit = sw->sizeThatFits({});
         sw->setFrame({w - 16 - fit.width, center - fit.height / 2, fit.width, fit.height});
-        sw->setOn(r.index() == 1);
+        if (sw->isOn() != (r.index() == 1))
+            sw->setOn(r.index() == 1, reuse && !s.reduced);
         sw->setEnabled(!r.has("disabled"));
-        sw->setOnTintColor(s.tone("green"));
-        sw->addAction(
-            [send = s.send, key = r.key](auto sender) {
-                send(Node{key, std::static_pointer_cast<Switch>(sender)->isOn() ? "1" : "0",
-                          screenRect(sender)});
-            },
-            ControlEvent::ValueChanged);
-        control->addSubview(sw);
     } else if (!r.value.empty()) {
         const auto valueColor = r.tone == "normal" ? s.secondary() : ink;
         const Rect frame = m.stacked ? Rect{m.leading, y + 3, span, m.valueHeight}
@@ -809,9 +898,12 @@ inline void line(const ViewPtr &parent, const Style &s, const Row &r, const Cell
     if (arrow(r))
         glyph(s, control, "Right", {w - 26, center - 7.5, 15, 15},
               s.secondary().withAlphaComponent(s.contrast ? 1 : .54));
-    if (r.has("tap"))
-        tap(control, s, r);
-    else
+    if (r.has("tap")) {
+        if (reuse)
+            control->setEnabled(!r.has("disabled"));
+        else
+            tap(control, s, r);
+    } else
         control->setUserInteractionEnabled(false);
     targets.push_back({r.key, {}, control});
 }
@@ -822,14 +914,16 @@ inline void build(const ViewPtr &parent, const Style &s, const Row &r, const Cel
         return keypad(parent, s, r, w, m.height, targets);
     if (r.kind == "input" || r.kind == "category" || r.kind == "readout")
         return field(parent, s, r, m, w, targets, focused);
-    if (r.kind == "action" || r.kind == "sticky")
-        return actionContent(parent, s, r, w, m.height, targets);
+    if (auto area = std::dynamic_pointer_cast<ControlArea>(parent)) {
+        if (r.kind == "action" || r.kind == "sticky")
+            return actionContent(area, s, r, w, m.height, targets);
+        if (r.kind == "period")
+            return period(area, s, r, m, w, targets);
+        if (r.kind == "balance")
+            return balance(area, s, r, m, w, targets);
+    }
     if (r.kind == "segment" || r.kind == "direction")
         return segment(parent, s, r, w, m.height, targets);
-    if (r.kind == "period" && r.extras.size() == 3)
-        return period(parent, s, r, m, w, targets);
-    if (r.kind == "balance" && r.extras.size() == 2)
-        return balance(parent, s, r, m, w, targets);
     if (r.kind == "calendar")
         return calendar(parent, s, r, m, w, targets);
     if (r.kind == "hint" || r.kind == "section") {

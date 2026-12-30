@@ -539,6 +539,7 @@ fun LegacyReview() {
     val issues = form.showingIssues
     val selected = form.selection
     var confirmation by remember { mutableStateOf<LegacyImport?>(null) }
+    var deletion by remember { mutableStateOf<LegacyTrash?>(null) }
     @Composable
     fun directionPicker() {
         if (form.syncingSource) {
@@ -613,6 +614,16 @@ fun LegacyReview() {
                     directionPicker()
                 }
                 Hint(form.correctionHint)
+                form.trashRequest?.let { request ->
+                    Panel {
+                        Line(
+                            "删除记录",
+                            destructive = form.canDelete,
+                            arrow = false,
+                            onTap = if (form.canDelete) ({ deletion = request }) else null,
+                        )
+                    }
+                }
                 return@Editor
             }
             Panel {
@@ -681,6 +692,18 @@ fun LegacyReview() {
                         Line(row.caption, form.price(row), form.subtitle(row)) { form.select(row) }
                     }
                 }
+        }
+    }
+    deletion?.let { request ->
+        Confirm(
+            request.title,
+            request.message,
+            request.action,
+            destructive = true,
+            cancel = { deletion = null },
+        ) {
+            deletion = null
+            form.delete(request)
         }
     }
     confirmation?.let { request ->

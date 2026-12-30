@@ -2,18 +2,22 @@ package com.RichardLiu.notionaccounting
 
 import accounting.androidStore
 import accounting.model.*
+import accounting.sync.LegacyLink
 import accounting.sync.Notion
+import accounting.sync.previewOriginal
 import android.content.Context
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.HttpMethod
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 
 /** Synthetic v1 connection, app-private SQLite and an in-process Ktor engine. */
-internal class OriginalDeviceFixture(private val context: Context) : AutoCloseable {
+internal class OriginalDeviceFixture(private val context: Context, review: Boolean = false) :
+    AutoCloseable {
     private val database = "window-notion-${newId()}.db"
     private val store = androidStore(context, database)
     private val expense = newId()
@@ -22,6 +26,7 @@ internal class OriginalDeviceFixture(private val context: Context) : AutoCloseab
     @Volatile private var created: JSONObject? = null
     @Volatile var schemaChanges = 0
     @Volatile var uploads = 0
+    @Volatile var trashed = 0
 
     fun changeRemoteAmount() {
         val copy = JSONObject(requireNotNull(created).toString())
@@ -72,7 +77,10 @@ internal class OriginalDeviceFixture(private val context: Context) : AutoCloseab
                         path.endsWith("/query") ->
                             JSONObject().apply {
                                 val list = JSONArray()
-                                if (path == "data_sources/$expense/query") created?.let(list::put)
+                                if (path == "data_sources/$expense/query")
+                                    created
+                                        ?.takeUnless { it.optBoolean("in_trash") }
+                                        ?.let(list::put)
                                 put("results", list)
                                 put("has_more", false)
                             }
@@ -115,6 +123,14 @@ internal class OriginalDeviceFixture(private val context: Context) : AutoCloseab
                         }
                         path.startsWith("pages/") && req.method == HttpMethod.Get ->
                             requireNotNull(created)
+                        review && path.startsWith("pages/") && req.method == HttpMethod.Patch -> {
+                            val page = requireNotNull(created)
+                            assertEquals(page.getString("id"), id)
+                            assertTrue(body.getBoolean("in_trash"))
+                            assertEquals(1, body.length())
+                            trashed++
+                            page.put("in_trash", true)
+                        }
                         else -> error("Unexpected mock operation")
                     }
                 respond(result.toString())
@@ -134,8 +150,33 @@ internal class OriginalDeviceFixture(private val context: Context) : AutoCloseab
         val waiting = row.copy(id = newId(), direction = Direction.INCOME, pending = true)
         val link = source(expense).put("additional", JSONArray().put(source(income)))
         runBlocking {
-            store.write(null, book.edit(row, waiting))
-            store.setOption("legacy", link.toString())
+            if (review) {
+                helper.addAll(listOf(expense, income))
+                created =
+                    JSONObject(
+                        """{
+                        "id":"${newId()}","parent":{"data_source_id":"$expense"},
+                        "last_edited_time":"2026-01-10T00:00:00Z","in_trash":false,
+                        "properties":{
+                            "Reminder":{"title":[{"plain_text":"零元样例"}]},
+                            "Amount":{"number":0},"Date":{"date":{"start":"2026-01-10"}},
+                            "Tags":{"select":{"name":"日用"}},"NA 流水ID":{"rich_text":[]}
+                        }
+                    }"""
+                    )
+                val preview =
+                    Notion(client, "fixture")
+                        .previewOriginal(
+                            book,
+                            format.decodeFromString<LegacyLink>(link.toString()),
+                            row.account,
+                        )
+                store.write(null, preview.merge.book)
+                store.setOption("legacy", format.encodeToString(preview.link))
+            } else {
+                store.write(null, book.edit(row, waiting))
+                store.setOption("legacy", link.toString())
+            }
         }
         WindowTestActivity.fixture = store to { token: String -> Notion(client, token) }
     }

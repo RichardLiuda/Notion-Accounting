@@ -138,11 +138,12 @@ struct Scene {
         throw std::runtime_error("missing node " + id + " " + value);
     }
 
-    void sample(PointerPhase phase, ipr::Point point) {
+    void sample(PointerPhase phase, ipr::Point point, int frames = 2) {
         PointerEvent input{1, phase, point, time};
         input.kind = PointerKind::Touch;
         scene->sendEvent(touch.frame(input));
-        advance(2);
+        ledger.didDispatchPointer();
+        advance(frames);
         validateComposition();
     }
 
@@ -347,6 +348,8 @@ void actionMotion(Scene &s) {
     require(!buttonFlex(), "opaque high contrast button must remain stable");
     s.tap("save");
 }
+
+#include "ReleaseChecks.h"
 
 void localBackdrops(Scene &s) {
     auto page = quick();
@@ -1034,12 +1037,12 @@ void recordTools() {
                 return menu;
         return {};
     };
-    const auto activate = [&](std::string key) {
+    const auto activate = [&](std::string key, int frames = 2) {
         const auto rect = s.node(key, key == "back" ? "" : "command").bounds;
         const ipr::Point center{rect.origin.x + rect.size.width / 2, rect.origin.y + rect.size.height / 2};
         s.events.clear();
-        s.sample(PointerPhase::Began, center);
-        s.sample(PointerPhase::Ended, center);
+        s.sample(PointerPhase::Began, center, frames);
+        s.sample(PointerPhase::Ended, center, frames);
     };
     s.show(book);
     s.checkButtonIcon("more");
@@ -1060,8 +1063,8 @@ void recordTools() {
                 menu->presentationProgress() < 1, "records did not grow out of a live UiUi glass menu");
     require(s.ledger.nodes().empty(), "moving menu exposed stale actions");
     s.validateComposition();
-    s.advance(144);
-    require(menu->isPresented() && s.events.empty(), "opening menu issued a spurious action");
+    s.advance(18);
+    require(menu->isPresented() && s.events.empty(), "menu unready after 400ms or spurious action");
     for (const auto &r : commands.rows)
         if (!r.has("option"))
             require(s.node(r.key, "command").bounds.size.height >= 43.9, "command touch area too small");
@@ -1084,7 +1087,7 @@ void recordTools() {
     require(!s.ledger.activateCommand("hide"), "a hidden root command was activated");
     activate("old");
     require(s.events.empty() && menu->isDismissing(), "command fired before the glass returned");
-    s.advance(156);
+    s.advance(15);
     require(!currentMenu() && s.events.size() == 1 && s.events[0].key == "old",
             "records menu dispatched the wrong command");
     s.show(book);
@@ -1092,18 +1095,45 @@ void recordTools() {
     s.tap("search");
     s.tap("more");
     s.show(commands);
-    activate("back");
-    s.advance(156);
-    require(!currentMenu() && s.events.size() == 1 && s.events[0].key == "back",
+    activate("back", 0);
+    require(currentMenu() && currentMenu()->isDismissing() &&
+                s.events.size() == 1 && s.events[0].key == "back",
             "outside tap must only dismiss the menu");
-    s.show(book);
+    // Start an actual second gesture before the return animation finishes.
+    s.ledger.update(book);
+    const ipr::Point target{search.origin.x + search.size.width / 2, search.origin.y + search.size.height / 2};
+    s.sample(PointerPhase::Began, target, 0);
+    s.sample(PointerPhase::Ended, target, 0);
+    require(s.events.size() == 2 && s.events[1].key == "search",
+            "closing menu ate the next search tap");
+    s.advance(16);
+    require(!currentMenu() && s.events.size() == 2 && visibleGlass(s.window) == baseline,
+            "late outside tap, shield or duplicate command after menu dismissal");
     s.events.clear();
     s.ledger.update(commands);
     s.advance(5);
-    s.show(book);
+    s.ledger.update(book);
+    // Android queues pointer samples independently from display ticks. A slow
+    // frame can leave both halves of a new tap queued behind the model change.
+    s.sample(PointerPhase::Began, target, 0);
+    s.sample(PointerPhase::Ended, target, 0);
+    require(s.events.size() == 1 && s.events.front().key == "search",
+            "system back while opening the menu swallowed the next tap");
     s.advance(90);
-    require(!currentMenu() && s.events.empty() && visibleGlass(s.window) == baseline,
+    require(!currentMenu() && s.events.size() == 1 && visibleGlass(s.window) == baseline,
             "system back during menu animation left glass or emitted a late action");
+    s.show(commands);
+    activate("back");
+    s.ledger.update(book);
+    s.advance(5);
+    const ipr::Point more{source.origin.x + source.size.width / 2, source.origin.y + source.size.height / 2};
+    s.sample(PointerPhase::Began, more);
+    s.sample(PointerPhase::Ended, more);
+    require(s.events.size() == 2 && s.events.back().key == "more", "menu could not be reopened while closing");
+    s.show(commands);
+    require(currentMenu() && currentMenu()->isPresented() && s.events.size() == 2,
+            "dismissal of the previous menu closed its replacement");
+    s.show(book);
     s.tap("more");
     commands.reduceMotion = true;
     s.ledger.update(commands);
@@ -1140,9 +1170,9 @@ void recordTools() {
                 "large-text sort option outside the safe area");
     }
     activate("old");
-    s.advance(156);
+    s.advance(15);
     require(!currentMenu() && s.events.size() == 1 && s.events[0].key == "old",
-            "large-text sort action unreachable");
+            "large-text sort action unreachable or unnecessarily delayed");
     s.show(book);
 }
 
@@ -1500,7 +1530,14 @@ void dateRangePicker() {
     s.show(range);
     s.tap("ends", "0");
     s.tap("days", "seven");
-    s.tap("days", "next");
+    const auto next = s.node("days", "next").bounds;
+    const ipr::Point point{next.origin.x + next.size.width / 2, next.origin.y + next.size.height / 2};
+    const auto arrow = s.window->hitTest(point);
+    s.events.clear();
+    s.sample(PointerPhase::Began, point);
+    s.advance(8);
+    s.sample(PointerPhase::Ended, point);
+    require(arrow && s.events.size() == 1 && s.events[0].value == "next", "calendar month control missed up");
     const auto february = days;
     days.title = "2024年3月";
     days.value = "2024-03";
@@ -1508,6 +1545,7 @@ void dateRangePicker() {
     days.extras[1] = "31";
     s.ledger.update(range);
     s.advance(4);
+    require(s.window->hitTest(point) == arrow, "calendar detached the pressed arrow on month change");
     s.validateComposition();
     for (const auto &node : s.ledger.nodes())
         require(node.value.rfind("day:", 0) != 0, "moving calendar exposed stale date coordinates");
@@ -1671,6 +1709,7 @@ int main() {
         navigationChecks();
         predictiveBack();
         recordTools();
+        releaseDuringRebind();
         sheetSteps();
         dateRangePicker();
         confirmationAlerts();

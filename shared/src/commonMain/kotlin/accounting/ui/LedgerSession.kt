@@ -295,6 +295,21 @@ class LedgerSession(
         }
     }
 
+    internal fun trashReview(request: LegacyTrash, after: () -> Unit) {
+        if (saving || busy || !originalMode) return
+        network("正在核对 Notion 原页") {
+            saving = true
+            try {
+                require(connection == null) { "请先核对原库连接" }
+                request.run(client(originalToken()), this, requireNotNull(legacyLink))
+            } finally {
+                saving = false
+            }
+            after()
+            notifyUser("已移入 Notion 回收站")
+        }
+    }
+
     internal fun enqueueSync() {
         if (demo || connection == null && !originalMode) return
         syncJob?.cancel()

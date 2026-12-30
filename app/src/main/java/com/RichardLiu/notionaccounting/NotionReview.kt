@@ -92,6 +92,15 @@ internal fun GlassPage.reviewScreen() {
                 )
         }
         hint(form.correctionHint)
+        form.trashRequest?.let { request ->
+            group {
+                line("删除记录", tone = "red", enabled = form.canDelete, plain = true) {
+                    confirm(request.title, request.message, request.action, danger = true) {
+                        form.delete(request)
+                    }
+                }
+            }
+        }
     }
     if (single != null || !issues) {
         if (selected != null && selected.replacements > 0)

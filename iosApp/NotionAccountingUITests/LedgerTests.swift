@@ -231,6 +231,7 @@ final class LedgerTests: XCTestCase {
             if !row.isHittable { app.swipeUp() }
             row.tap()
             expect("核对流水")
+            XCTAssertFalse(item("删除记录").exists, "A local backup cannot authorize deleting a Notion page")
             tap("返回核对列表")
             XCTAssertTrue(item("核对流水").waitForNonExistence(timeout: 8))
         }

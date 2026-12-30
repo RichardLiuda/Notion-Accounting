@@ -8,6 +8,12 @@
 
 截图取自模拟器，使用虚构账目。iPhone 和 Android 手机按竖屏设计。桌面端暂缓。
 
+### 2.3.1 玻璃交互和旧账删除
+
+- **切换选项**　Android 液态玻璃界面在收入、支出等分段控件切换时保留两侧文字。换月、隐藏金额、切换到账状态或提交表单时，按下的控件能继续完成松手动画。
+- **记录菜单**　点外部或按系统返回收起「更多操作」后，可以直接点搜索或重新打开菜单。选择排序等命令时仍会隔离底下的流水，防止误触。
+- **删除待核对记录**　开启原库双向同步后，在「旧账核对」打开一笔尚未入账的记录，点「删除记录」，再次确认才将原页移入回收站。[删除范围与恢复方法](docs/Notion-接入与迁移.md#review-trash)。
+
 ### 2.3.0 原库同步和面板导航
 
 - **接着用原账本**　打开「设置 → Notion 同步 → 启用原库双向同步」。可复用已经接入的支出、收入明细库。先选接收新流水的人民币账户，再点「预览同步」。[原库接入说明](docs/Notion-接入与迁移.md#original-sync)。
@@ -119,7 +125,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 | 用途 | 构建方法 | 安装效果 |
 | --- | --- | --- |
-| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.3.0-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
+| 原地升级 GitHub v1.0 | `./tools/sign-android-v1-update.sh "/path/to/original/debug.keystore"` | 检查原始签名并构建 `build/delivery/Notion-Accounting-2.3.1-upgrade.apk`，沿用包名 `com.RichardLiu.notionaccounting` |
 | 保留旧版并另装体验版 | `./gradlew :app:assemblePreview` | `app/build/outputs/apk/preview/app-preview.apk` 使用独立的 `.preview` 包名后缀，应用名称为「Notion Accounting Preview」，数据独立 |
 | 构建未签名产物 | `./gradlew :app:assembleRelease :app:bundleRelease` | 正式包名的 APK 和 AAB，需按分发渠道另行签名 |
 
@@ -127,7 +133,7 @@ adb -s "$ANDROID_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
 
 ### iPhone
 
-iPhone 2.3.0 与 Android 共用原库同步、冲突核对和离线账本。使用 Apple 芯片 Mac 时，打开 [NotionAccounting.xcodeproj](iosApp/NotionAccounting.xcodeproj)，选择 `NotionAccounting` 和一台 iPhone 模拟器运行。Xcode 会调用 [build-shared.sh](iosApp/build-shared.sh) 构建对应的静态框架。当前支持 arm64 模拟器与 arm64 真机。真机安装需在 Xcode 中配置自己的签名团队。
+iPhone 2.3.1 与 Android 共用原库同步、冲突核对和离线账本。使用 Apple 芯片 Mac 时，打开 [NotionAccounting.xcodeproj](iosApp/NotionAccounting.xcodeproj)，选择 `NotionAccounting` 和一台 iPhone 模拟器运行。Xcode 会调用 [build-shared.sh](iosApp/build-shared.sh) 构建对应的静态框架。当前支持 arm64 模拟器与 arm64 真机。真机安装需在 Xcode 中配置自己的签名团队。
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer

@@ -516,6 +516,7 @@ JNIEXPORT void JNICALL BRIDGE(onPointerEvent)(JNIEnv *env, jobject, jlong handle
                                    : uiui::PointerKind::Mouse;
         s.host->pointerEvent(static_cast<uiui::PointerPhase>(phase), id, pointer, {x, y}, pressure, buttons,
                              modifiers, time);
+        s.ledger->didDispatchPointer();
     });
 }
 

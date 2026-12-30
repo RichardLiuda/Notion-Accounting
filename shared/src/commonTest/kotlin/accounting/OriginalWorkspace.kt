@@ -39,6 +39,7 @@ internal class OriginalWorkspace(var book: Book = Book.new()) : SyncStorage {
     val requests = mutableListOf<String>()
     var losePostFor: String? = null
     var losePatch = false
+    var limitPatch = false
     var denied: String? = null
     var hidden = setOf<String>()
     var skipAll = false
@@ -255,6 +256,8 @@ internal class OriginalWorkspace(var book: Book = Book.new()) : SyncStorage {
                 }
                 path.startsWith("pages/") -> {
                     if (req.method == HttpMethod.Patch) {
+                        if (limitPatch)
+                            return@MockEngine respond("{}", HttpStatusCode.TooManyRequests)
                         assertTrue("用户公式" !in body.child("properties"))
                         modify(id, body.child("properties"), body.str("in_trash") == "true")
                         if (losePatch) {

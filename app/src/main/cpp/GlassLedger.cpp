@@ -129,13 +129,13 @@ struct Block {
                 return false;
             Row comparable = rows[i];
             comparable.value = r.value;
-            if (r.kind == "segment" && r.has("dates") && comparable.extras.size() == r.extras.size())
+            if (r.kind == "segment" && comparable.extras.size() == r.extras.size())
                 comparable.extras = r.extras;
             if (r.kind == "category") {
                 comparable.icon = r.icon;
                 comparable.tone = r.tone;
             }
-            if (comparable != r || (r.kind == "segment" && (r.index() < 0 || rows[i].index() < 0)))
+            if (comparable != r || (r.kind == "segment" && (r.index() < 0) != (rows[i].index() < 0)))
                 return false;
         }
         return true;
@@ -167,7 +167,7 @@ struct Block {
                     for (size_t index = 0; index < item.extras.size(); ++index)
                         if (rows[i].extras[index] != item.extras[index])
                             segment->setTitle(item.extras[index], index);
-                    if (item.index() < segment->numberOfSegments() &&
+                    if (item.index() >= 0 && item.index() < segment->numberOfSegments() &&
                         segment->selectedSegmentIndex() != item.index())
                         segment->setSelectedSegmentIndex(item.index(), animated);
                 } else if (item.kind == "toggle") {
@@ -179,6 +179,70 @@ struct Block {
                 }
             }
         rows = next;
+    }
+
+    // A row may change the height, title or siblings of its own group on
+    // touch-up. Preserve the interactive subtree across the new measurement.
+    bool ownsControl(const Row &r) const {
+        return surface.outer && std::any_of(rows.begin(), rows.end(), [&](const Row &old) {
+            return old.kind == r.kind && old.key == r.key && (r.kind != "toggle" || old.title == r.title);
+        });
+    }
+
+    void bindRows(const Style &style, const std::string &focus) {
+        targets.clear();
+        auto previous = surface.content->subviews();
+        double y = 0;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto &r = rows[i];
+            const auto &m = cells[i];
+            ViewPtr area;
+            if (ControlArea::supports(r)) {
+                for (auto &child : previous) {
+                    auto live = std::dynamic_pointer_cast<ControlArea>(child);
+                    if (live && live->matches(r)) {
+                        live->clearDecorations();
+                        area = std::move(child);
+                        break;
+                    }
+                }
+                if (!area)
+                    area = std::make_shared<ControlArea>(r);
+            } else {
+                area = std::make_shared<View>();
+            }
+            area->setFrame({0, y, frame.size.width, m.height});
+            if (!area->superview())
+                surface.content->addSubview(area);
+            if (i > 0 && r.kind != "calendar" && rows[i - 1].kind != "calendar") {
+                const auto inset = std::max(16., m.leading);
+                block(area, {inset, 0, std::max(1., frame.size.width - inset - 16), .5}, style.separator());
+            }
+            build(area, style, r, m, frame.size.width, targets, r.key == focus);
+            y += m.height;
+        }
+        for (const auto &unused : previous)
+            if (unused)
+                unused->removeFromSuperview();
+    }
+
+    void updateAction(const Style &style) {
+        const auto &r = rows.front();
+        const auto tint = actionColors(style, r).tint;
+        const bool disabled = r.has("disabled");
+        if (auto view = std::dynamic_pointer_cast<VisualEffectView>(surface.outer)) {
+            // Keep FlexInteraction alive during the return. Disable new hits
+            // immediately, including while the asynchronous save is pending.
+            auto effect = GlassEffect::effectWithStyle(GlassEffectStyle::Regular);
+            effect->setInteractive(!style.reduced);
+            effect->setTintColor(tint);
+            view->setEffect(effect);
+            view->setUserInteractionEnabled(!disabled);
+            surface.content->setBackgroundColor(
+                disabled ? style.inactive() : tint.value().withAlphaComponent(style.dark ? .68 : .81));
+        } else {
+            surface.outer->setBackgroundColor(disabled ? style.inactive() : tint.value_or(style.group()));
+        }
     }
 
     void mount(const ViewPtr &parent, const Style &style, const std::string &focus) {
@@ -216,20 +280,7 @@ struct Block {
             calendar->bind(first, style, targets);
             return;
         }
-        double y = 0;
-        for (size_t i = 0; i < rows.size(); ++i) {
-            const auto &r = rows[i];
-            const auto &m = cells[i];
-            auto area = std::make_shared<View>();
-            area->setFrame({0, y, frame.size.width, m.height});
-            surface.content->addSubview(area);
-            if (i > 0 && r.kind != "calendar" && rows[i - 1].kind != "calendar") {
-                const auto inset = std::max(16., m.leading);
-                block(area, {inset, 0, std::max(1., frame.size.width - inset - 16), .5}, style.separator());
-            }
-            build(area, style, r, m, frame.size.width, targets, r.key == focus);
-            y += m.height;
-        }
+        bindRows(style, focus);
     }
 };
 
@@ -305,7 +356,17 @@ class Body final : public View, public ScrollViewDelegate {
         // The presenter changes this opaque generation on a book or privacy
         // switch. Older presenters omit it and never cache a departing page.
         const auto scope = atRoot && page.header.extras.size() > 3 ? page.header.extras[3] : std::string{};
-        const bool reset = appearance || scope != layoutScope_;
+        const bool scopeChanged = scope != layoutScope_;
+        // A privacy toggle invalidates all covered content. Within the same
+        // live screen, diff visible rows now so the switch/eye can spring back.
+        const auto separator = scope.find('/');
+        const bool sameBook = separator != std::string::npos && !changedRoute &&
+                              layoutScope_.starts_with(scope.substr(0, separator + 1));
+        const bool reset = appearance || (scopeChanged && !sameBook);
+        if (scopeChanged || appearance) {
+            dropInactiveTabs();
+            layoutScope_ = scope;
+        }
         if (changedRoute) {
             if (tab_ >= 0 && tab_ < 4)
                 offsets_[tab_] = scrollDistance();
@@ -319,10 +380,7 @@ class Body final : public View, public ScrollViewDelegate {
             }
         }
         if (reset || changedRoute) {
-            if (reset) {
-                dropInactiveTabs();
-                layoutScope_ = scope;
-            } else if (!scope.empty() && fillTabs_ && !needsMeasure_ && tab_ > 0 && tab_ < 4 &&
+            if (!reset && !scope.empty() && fillTabs_ && !needsMeasure_ && tab_ > 0 && tab_ < 4 &&
                        (route_ == "book" || route_ == "report" || route_ == "settings") &&
                        rows_.size() <= 256 && std::none_of(rows_.begin(), rows_.end(), [](const Row &row) {
                            return row.kind == "input" || row.has("secure");
@@ -425,7 +483,14 @@ class Body final : public View, public ScrollViewDelegate {
             needsMeasure_ = true;
         }
         if (pinned_ != sticky) {
-            sticky_.unmount();
+            if (pinned_ && sticky && pinned_->key == sticky->key && sticky_.surface.outer &&
+                (style_.contrast || sticky->has("disabled") || sticky_.surface.outer != sticky_.surface.content)) {
+                sticky_.rows = {*sticky};
+                sticky_.updateAction(style_);
+                sticky_.bindRows(style_, {});
+            } else {
+                sticky_.unmount();
+            }
             pinned_ = std::move(sticky);
         }
         if (message_ != toast) {
@@ -772,6 +837,13 @@ class Body final : public View, public ScrollViewDelegate {
             if (auto *stats = SceneMetrics::current)
                 stats->cachedGroups += static_cast<int>(old.size());
         }
+        // A hint, filter, validation message or summary can insert a group
+        // before the pressed row. Search mounted blocks only, never the full
+        // transaction list for each new row. Keys are scoped to the presenter.
+        std::vector<size_t> mounted;
+        for (size_t i = 0; i < old.size(); ++i)
+            if (old[i].surface.outer)
+                mounted.push_back(i);
         double y = topPadding_;
         for (size_t i = 0; i < rows_.size();) {
             const auto &r = rows_[i];
@@ -798,10 +870,23 @@ class Body final : public View, public ScrollViewDelegate {
                     y += r.kind == "line" && last.kind == "line" ? 24 : 14;
             }
             Block group;
-            if (n < old.size() && old[n].frame.size.width == width && old[n].canReuse(batch, focus_)) {
+            size_t match = n;
+            const auto control = std::find_if(batch.begin(), batch.end(), [](const Row &row) {
+                return ControlArea::supports(row) || row.kind == "segment" || row.kind == "direction" ||
+                       row.kind == "dateRange";
+            });
+            if (control != batch.end() && (n >= old.size() || !old[n].ownsControl(*control))) {
+                for (const size_t candidate : mounted)
+                    if (old[candidate].ownsControl(*control)) {
+                        match = candidate;
+                        break;
+                    }
+            }
+            auto *previous = match < old.size() && old[match].frame.size.width == width ? &old[match] : nullptr;
+            if (previous && previous->canReuse(batch, focus_)) {
                 if (auto *stats = SceneMetrics::current)
                     stats->reused += static_cast<int>(batch.size());
-                group = std::move(old[n]);
+                group = std::move(*previous);
                 group.refresh(batch, style_);
             } else {
                 if (auto *stats = SceneMetrics::current)
@@ -813,7 +898,18 @@ class Body final : public View, public ScrollViewDelegate {
                     group.cells.push_back(cell);
                     group.frame.size.height += cell.height;
                 }
+                if (previous && std::any_of(group.rows.begin(), group.rows.end(), [&](const Row &row) {
+                        return ControlArea::supports(row) && previous->ownsControl(row);
+                    })) {
+                    group.surface = std::exchange(previous->surface, {});
+                    group.frame.size.width = width;
+                    if (r.kind == "action")
+                        group.updateAction(style_);
+                    group.bindRows(style_, focus_);
+                }
             }
+            if (match != n && group.surface.outer)
+                restoringTab_ = true; // Also clear moved blocks that are no longer on screen.
             group.frame.origin = {(scrollWidth - width) / 2, y};
             group.frame.size.width = width;
             y += group.frame.size.height;
@@ -822,8 +918,7 @@ class Body final : public View, public ScrollViewDelegate {
         }
         for (auto &unused : old)
             unused.unmount();
-        // Reuse only moves blocks at the same index. Retained blocks may have
-        // shifted and replacements need mounting even if both edges stayed put.
+        // A retained block can move even if both visible edges stayed put.
         mountedBegin_ = std::min(mountedBegin_, groups_.size());
         mountedEnd_ = std::min(mountedEnd_, groups_.size());
         rebindVisible_ = true;
@@ -1326,6 +1421,7 @@ class GlassLedger::State final : public NavigationControllerDelegate,
         if (menu) {
             if (!pending || menu->matches(pending->header)) {
                 pending.reset();
+                menu->resumeAfterOutsideTap(send);
                 return menu->moving();
             }
             if (menu->close(!pending->reduceMotion, &*pending))
@@ -1510,7 +1606,18 @@ void GlassLedger::update(Page page, std::vector<Page> covered) {
     if (state_->preview && (state_->requestedAlert || page.reduceMotion ||
                             page.header != state_->preview->source))
         predictiveBack(BackPhase::Cancel);
+    if (state_->menu && !state_->requestedAlert) {
+        if (const auto source = state_->current(); source && source->pageHeader() == page.header)
+            state_->menu->returnToRecords(!page.reduceMotion);
+    }
     state_->pending = std::move(page);
+}
+
+void GlassLedger::didDispatchPointer() {
+    // Selection callbacks run inline during pointer dispatch. At this point
+    // we can distinguish a cancelled menu from a real command without a tick.
+    if (state_->menu)
+        state_->menu->resumeAfterOutsideTap(state_->send);
 }
 
 void GlassLedger::trimMemory() {

@@ -231,6 +231,7 @@ internal class GlassBridge(
             val now = System.nanoTime()
             navigateBack()
             trace.action("back", now, now, true)
+            if (page?.commandMenuChanged == true) render()
         }
     private val observer = SnapshotStateObserver { action ->
         main.post { if (!closed) action() }
@@ -547,6 +548,10 @@ internal class GlassBridge(
         val accepted = handleEvent(key, value, bounds)
         val targetTab = if (key == "tab") value.toIntOrNull()?.takeIf { it in 0..3 } else null
         trace.action(kind, posted, begin, accepted, targetTab)
+        // Publish the new target set in the same main-thread turn. Waiting
+        // until the next animation callback can enqueue a full records frame
+        // before the first menu frame and leave the old overlay handling taps.
+        if (accepted && page?.commandMenuChanged == true) render()
         return accepted
     }
 
@@ -584,7 +589,7 @@ internal class GlassBridge(
                 guarded { action(value) }
             }
         }
-        changed(this)
+        if (!current.commandMenuChanged) changed(this)
         return true
     }
 

@@ -59,6 +59,7 @@ class GlassLedger {
     ~GlassLedger();
     std::shared_ptr<uiui::ViewController> root();
     void update(Page page, std::vector<Page> covered = {});
+    void didDispatchPointer();
     void trimMemory();
     bool reconcile();
     bool predictiveBack(BackPhase phase, double progress = 0, bool rightEdge = false);

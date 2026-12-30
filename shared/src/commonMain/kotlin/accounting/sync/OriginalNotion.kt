@@ -226,10 +226,16 @@ internal suspend fun Notion.updateOriginalPage(
     id: String,
     properties: JsonObject? = null,
     trash: Boolean? = null,
+    retryRateLimit: Boolean = true,
 ) {
     val page = notionId(id)
     require((properties == null) != (trash == null))
-    request("pages/$page", HttpMethod.Patch, obj("properties" to properties, "in_trash" to trash))
+    request(
+            "pages/$page",
+            HttpMethod.Patch,
+            obj("properties" to properties, "in_trash" to trash),
+            retryRateLimit = retryRateLimit,
+        )
         .checkParent(source, page)
 }
 

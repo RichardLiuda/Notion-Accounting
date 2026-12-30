@@ -114,11 +114,25 @@ class ChoiceMenu final {
 
     bool popSubmenu() { return records_ && !closing_ && records_->popSubmenu(); }
 
+    void resumeAfterOutsideTap(const Event &send) {
+        if (records_ && !closing_)
+            records_->resumeAfterOutsideTap(send);
+    }
+
     bool activate(const std::string &key) {
         return records_ && !closing_ && records_->activate(key);
     }
 
-    bool close(bool animated, const Page *destination = nullptr) {
+    // Android may enqueue the next down/up immediately after a page update,
+    // before the renderer gets another display tick.
+    void returnToRecords(bool animated) {
+        if (records_ && !closing_) {
+            closing_ = true;
+            records_->close(animated, true);
+        }
+    }
+
+    bool close(bool animated, const Page *destination) {
         if (!closing_) {
             closing_ = true;
             if (records_) {

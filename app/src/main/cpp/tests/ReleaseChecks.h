@@ -1,0 +1,129 @@
+#pragma once
+
+// Feed a new snapshot immediately on up, while UiUi's own spring is still
+// running. A test which waits for Scene::tap to settle misses this regression.
+void releaseDuringRebind() {
+    Scene s;
+    auto center = [&](const std::string &key, const std::string &value = "") {
+        const auto b = s.node(key, value).bounds;
+        return ipr::Point{b.origin.x + b.size.width / 2, b.origin.y + b.size.height / 2};
+    };
+    auto flexAt = [&](ipr::Point p) -> std::shared_ptr<FlexInteraction> {
+        for (auto view = s.window->hitTest(p); view; view = view->superview())
+            for (const auto &interaction : view->interactions())
+                if (auto flex = std::dynamic_pointer_cast<FlexInteraction>(interaction))
+                    return flex;
+        return {};
+    };
+    auto press = [&](ipr::Point p) {
+        s.events.clear();
+        s.sample(PointerPhase::Began, p);
+        s.advance(12);
+    };
+    auto up = [&](ipr::Point p, const Page &next, const std::string &key) {
+        s.sample(PointerPhase::Ended, p);
+        s.ledger.update(next);
+        s.advance(1);
+        require(s.events.size() == 1 && s.events.front().key == key, "release dispatched incorrectly: " + key);
+        s.validateComposition();
+    };
+    auto returning = [&](const std::shared_ptr<FlexInteraction> &flex, const std::string &key) {
+        require(flex && flex->currentUpdate().scale.x > 1.001, key + " snapped on touch up");
+        s.advance(70);
+        require(!flex->isActive() && std::abs(flex->currentUpdate().scale.x - 1) < .001 &&
+                    s.events.size() == 1, key + " did not settle once");
+    };
+
+    auto quickPage = quick();
+    s.show(quickPage);
+    const auto submit = center("save");
+    const auto material = flexAt(submit);
+    press(submit);
+    require(material && material->isActive(), "save did not lift");
+    quickPage.rows.back().title = "保存中";
+    quickPage.rows.back().flags = "tap,disabled,busy";
+    up(submit, quickPage, "save");
+    require(s.events.size() == 1, "a save was repeated");
+    quickPage.rows.back().title = "记一笔收入";
+    quickPage.rows.back().flags = "tap";
+    quickPage.rows.back().tone = "green";
+    s.ledger.update(quickPage);
+    s.advance(1);
+    require(material == flexAt(submit), "changing enabled state or tint replaced the save button");
+    returning(material, "save");
+    s.tap("save");
+
+    Page history{{"page", "book", "记录", "2", "", "", "", "root", "", {"0", "0", "", "1/false"}},
+                 {{"period", "month", "2026年12月", "", "", "", "", "tap", "", {"上月", "本月", "下月"}},
+                  {"balance", "eye", "本月结余", "10", "隐藏金额", "Eye", "", "tap", "", {"12", "2"}},
+                  {"segment", "filter", "", "0", "", "", "", "tap", "", {"全部", "收入", "支出"}}}};
+    s.show(history);
+    for (const auto &index : {"0", "1", "2"}) {
+        const auto p = center("month", index);
+        const auto plate = flexAt(p);
+        press(p);
+        require(plate && plate->isActive(), "period control did not lift");
+        history.rows[0].title = history.rows[0].title == "2026年12月" ? "2026年9月" : "2026年12月";
+        history.rows[1].value += "0";
+        up(p, history, "month");
+        require(plate == flexAt(center("month", index)), "changing the period replaced the glass");
+        returning(plate, "period");
+    }
+    auto eye = center("eye");
+    auto button = s.window->hitTest(eye);
+    press(eye);
+    history.rows[1].value = "••••";
+    history.rows[1].extras = {"••••", "••••"};
+    history.rows[1].icon = "Hide";
+    history.header.extras[3] = "1/true";
+    up(eye, history, "eye");
+    require(button->window() == s.window, "mask toggle replaced the live eye button");
+    s.advance(70);
+
+    auto selected = center("filter", "0");
+    auto other = center("filter", "1");
+    auto hit = s.window->hitTest(selected);
+    while (hit && !std::dynamic_pointer_cast<SegmentedControl>(hit))
+        hit = hit->superview();
+    auto segment = std::dynamic_pointer_cast<SegmentedControl>(hit);
+    require(segment != nullptr, "filter did not mount");
+    const auto lens = segment->liquidLensView();
+    press(selected);
+    s.sample(PointerPhase::Moved, other);
+    s.advance(4);
+    history.rows.back().value = "1";
+    history.rows.insert(history.rows.begin(), Row{"hint", "newHint", "日期已更新"});
+    up(other, history, "filter");
+    require(segment->window() == s.window && lens == segment->liquidLensView() && lens->liftProgress() > 0,
+            "inserting a row swallowed the filter release");
+    s.advance(80);
+    require(lens->liftProgress() < .01 && segment->selectedSegmentIndex() == 1,
+            "filter lens did not settle on the selection");
+
+    Page receipt{{"page", "edit", "编辑", "0", "", "", "", "modal", "", {"1", "0"}},
+                 {{"line", "date", "日期", "2026-12-01", "", "", "", "tap", "fields"},
+                  {"toggle", "paid", "已到账", "1", "", "", "", "tap", "fields"}}};
+    s.show(receipt);
+    const auto bounds = s.node("paid").bounds;
+    const ipr::Point knob{bounds.origin.x + bounds.size.width - 37, bounds.origin.y + bounds.size.height / 2};
+    auto control = s.window->hitTest(knob);
+    while (control && !std::dynamic_pointer_cast<Switch>(control))
+        control = control->superview();
+    auto paid = std::dynamic_pointer_cast<Switch>(control);
+    require(paid && paid->isOn(), "missing arrival switch");
+    press(knob);
+    receipt.rows[0].title = "预计到账日";
+    receipt.rows[1].value = "0";
+    receipt.rows[1].detail = "确认后计入余额和收支";
+    up(knob, receipt, "paid");
+    require(paid->window() == s.window && !paid->isOn(), "a changed date and hint replaced the switch");
+    s.advance(70);
+    s.tap("paid");
+    require(s.events[0].value.empty(), "row tap should toggle the current model value");
+    const auto resized = s.node("paid").bounds;
+    const ipr::Point updated{knob.x, resized.origin.y + resized.size.height / 2};
+    press(updated);
+    s.sample(PointerPhase::Ended, updated);
+    require(s.events.size() == 1 && s.events[0].key == "paid" && s.events[0].value == "1",
+            "reused switch fired a stale or duplicate value");
+}

@@ -46,6 +46,16 @@ iOS 使用 Keychain，Android 使用 Keystore 保护本机加密令牌的密钥�
 
 只读接入时，下面第 3 节的核对操作只改变手机里的账本。**已启用双向同步后**，在该范围内逐笔确认的金额或日期更正也会写回对应原页。
 
+<a id="review-trash"></a>
+
+### 删除一笔待核对的旧账
+
+1. 在「旧账核对」打开一笔尚未入账的明细。只有这笔记录来自当前启用双向同步的原明细库时，才会提供「删除记录」。只读接入和其他明细库不显示该入口。
+2. 确认要移除的原页，再点「移入回收站」。取消不会改变本机或原库。金额为零、日期缺失等异常记录可以直接核对删除，无需先改金额或生成一笔流水。
+3. 应用联网复核原库、原页版本和本机关联，确认安全后才请求[将原页移入 Notion 回收站](https://developers.notion.com/reference/patch-page)。确认原页已在回收站后，本机才移除核对项。若原页已经关联本机流水，请回到「记录」处理。
+
+**断网或原页有改动时**，本机保留该核对项，不在后台排队重试删除。写入后如果网络中断，原页可能已经进了回收站。先做一次「立即完整同步」并检查原页，再决定是否重试。要撤销已完成的删除，可在 Notion 回收站还原原页，再回到应用完整同步。
+
 <a id="new-book"></a>
 
 ## 2. 在第一台手机上建库
@@ -80,7 +90,7 @@ iOS 使用 Keychain，Android 使用 Keystore 保护本机加密令牌的密钥�
 1. 在当年编译 v1.0 的 Windows 账户下按 Win + R，输入 `%USERPROFILE%\.android`，查找 `debug.keystore`。macOS 默认位置为 `~/.android/debug.keystore`。如果设置过自定义目录，在原构建环境查看 [Android Studio 的 signingReport](https://developer.android.com/studio/publish/app-signing) 中的 `Store` 路径。
 2. 将原文件单独保存到本机可信目录，例如 `~/.android/notion-accounting-v1/debug.keystore`，保留原始备份。不要替换本机现有的默认密钥。项目源码和编译生成的 APK 一般不包含签名私钥。
 3. 在 Mac 的项目根目录执行 `./tools/sign-android-v1-update.sh "$HOME/.android/notion-accounting-v1/debug.keystore"`。脚本只接受与上面公开指纹匹配的证书，构建并校验版本、包名、签名和文件对齐。若因别名或口令与 Android 默认值不同而无法读取，可在本机安全环境中设置 `NOTION_V1_KEY_ALIAS`、`NOTION_V1_STORE_PASSWORD` 和 `NOTION_V1_KEY_PASSWORD`，避免把口令写进脚本、聊天或仓库。
-4. 用生成的 `build/delivery/Notion-Accounting-2.3.0-upgrade.apk` 直接安装，看到系统提示「更新」再确认。安装后可按下一节检查旧连接。应用保留旧安装的私有目录，Notion 里的历史交易仍需只读接入和核对。原机若只使用内置配置，可从旧工程 ZIP 或 1.0 APK 读取，也可手动重填。
+4. 用生成的 `build/delivery/Notion-Accounting-2.3.1-upgrade.apk` 直接安装，看到系统提示「更新」再确认。安装后可按下一节检查旧连接。应用保留旧安装的私有目录，Notion 里的历史交易仍需只读接入和核对。原机若只使用内置配置，可从旧工程 ZIP 或 1.0 APK 读取，也可手动重填。
 
 若手机上的旧应用并非 GitHub 发布版，可能需要该安装渠道自己的原签名。缺少匹配密钥时，使用独立包名的并行体验版即可保留旧版。两者无法直接相互读取本地设置。
 

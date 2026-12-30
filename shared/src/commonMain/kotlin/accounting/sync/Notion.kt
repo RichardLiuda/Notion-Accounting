@@ -102,6 +102,7 @@ class Notion(
         names: Collection<String> = emptyList(),
         safe: Boolean = method == HttpMethod.Get,
         cursor: String? = null,
+        retryRateLimit: Boolean = true,
     ): JsonObject {
         require(!path.startsWith("/") && ".." !in path && path.none { it in "?#" })
         for (attempt in 0..3) {
@@ -138,7 +139,9 @@ class Notion(
             )
                 throw ConnectionError("此连接已被 Notion 限制，请检查连接状态", true, status)
             if (
-                attempt < 3 && (status == 429 || safe && status in listOf(500, 502, 503, 504, 529))
+                attempt < 3 &&
+                    (retryRateLimit && status == 429 ||
+                        safe && status in listOf(500, 502, 503, 504, 529))
             ) {
                 val wait = maxOf(seconds ?: 1L, 1L shl attempt)
                 if (wait > 90)

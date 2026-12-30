@@ -2,6 +2,7 @@ package accounting.ui
 
 import accounting.model.*
 import accounting.sync.LegacySource
+import accounting.sync.LegacyTrash
 import androidx.compose.runtime.*
 import kotlinx.datetime.LocalDate
 
@@ -215,9 +216,32 @@ class LegacyReviewForm(private val session: LedgerSession) {
     val canCommit
         get() = !session.saving && !session.busy && selection != null
 
+    val trashRequest by derivedStateOf {
+        val row = single ?: return@derivedStateOf null
+        if (!syncingSource) return@derivedStateOf null
+        val table =
+            session.legacyLink?.sources?.singleOrNull { it.source == row.source }
+                ?: return@derivedStateOf null
+        LegacyTrash(row, table, book.settings.bookId)
+    }
+
+    val canDelete
+        get() = !session.saving && !session.busy && trashRequest != null
+
+    fun delete(request: LegacyTrash) {
+        // A background read can advance the connection watermark without
+        // changing this row. The writer rechecks the book and source binding.
+        if (!canDelete || request.row != single) {
+            session.notifyUser("核对状态已变化，请重新选择记录")
+            return
+        }
+        session.trashReview(request) { finishReview(request.row.source) }
+    }
+
     val button
         get() =
             when {
+                session.busy && session.saving -> "正在处理…"
                 session.saving -> "正在入账…"
                 direction == null -> "请选择收支方向"
                 single != null -> "确认这笔${direction?.label}"
@@ -230,27 +254,26 @@ class LegacyReviewForm(private val session: LedgerSession) {
         session.save(
             close = false,
             success = "已导入 $count 笔${request.direction.label}",
-            after = {
-                val remaining = book.legacy
-                if (remaining.isEmpty()) {
-                    session.host.close()
-                } else {
-                    val oldSource = request.rows.first().source
-                    if (remaining.none { it.source == oldSource }) {
-                        chosen = sources.firstOrNull()?.source
-                        customDirection = null
-                        tag = ""
-                        month = ""
-                    } else if (batch.issues.isEmpty() && batch.ready.isEmpty()) {
-                        tag = ""
-                        month = ""
-                    }
-                    showIssues(
-                        remaining.any { it.source == oldSource } && batch.issues.isNotEmpty()
-                    )
-                }
-            },
+            after = { finishReview(request.rows.first().source) },
             change = request::apply,
         )
+    }
+
+    private fun finishReview(oldSource: String) {
+        val remaining = book.legacy
+        if (remaining.isEmpty()) {
+            session.host.close()
+            return
+        }
+        val sameSource = remaining.any { it.source == oldSource }
+        if (!sameSource) {
+            chosen = sources.firstOrNull()?.source
+            customDirection = null
+        }
+        if (!sameSource || batch.issues.isEmpty() && batch.ready.isEmpty()) {
+            tag = ""
+            month = ""
+        }
+        showIssues(sameSource && batch.issues.isNotEmpty())
     }
 }
